@@ -62,7 +62,7 @@ Updated incrementally after each build: only changed class files are read again.
 | A source file of a main source set | Tests whose reach includes any class compiled from it |
 | A test source file | That test class, and tests that reach classes in it (test helpers) |
 | A resource file of a source set | All tests of modules that depend on that module |
-| A file a test task declares as an input | All tests of that task |
+| A file a test task declares as an input (a file, or anything inside a folder it declares, in any module) | All tests of that task |
 | A build file, `gradle.properties`, a version catalog, the wrapper | Everything (the model may have changed) |
 | Anything else inside a module | All tests of that module |
 | Anything outside every module | Everything |

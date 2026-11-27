@@ -44,7 +44,7 @@ testwise reads the compiled classes of your build. For every test class it works
 | A source file of a main source set | Tests that reach a class compiled from it |
 | A test source file | That test, and the tests that use it as a helper |
 | A resource file | All tests of that module and of the modules above it |
-| A file a test task declares as an input | All tests of that task |
+| A file a test task declares as an input (a file, or anything inside a folder it declares, in any module) | All tests of that task |
 | A build file, `gradle.properties`, a version catalog, the wrapper | Everything |
 | Any other file inside a module | All tests of that module |
 | A file outside every module | Everything |
@@ -53,6 +53,8 @@ Some things do not show in compiled classes, so testwise widens the pick instead
 
 - **Constants.** Java copies a `static final` number or string, and Kotlin copies a `const val`, into the code that uses it. A class that declares one is marked, and a change to it runs every test of the modules above.
 - **Inline functions.** Kotlin copies an `inline fun` into its callers. A source file that declares one is treated like a constant. testwise finds them by scanning the source, and it errs towards finding too many.
+- **A source file that is compiled in more than one module**, or that a test task of another module reads: it belongs to every one of them, not only to the module whose folder it is in.
+- **A source file whose classes no test reaches.** It may write a generated file or be loaded by a name made at run time, so every test of its module and the modules above is picked.
 - **A source file with no known class.** A new file, or a file that did not compile, runs all tests of its module and the modules above it.
 - **A test with no stored passing result** always runs. A red run followed by no edit is still red.
 
@@ -97,6 +99,10 @@ starve_after_seconds = 60
 | `testwise status` | Queue, running jobs, free memory, size of the store |
 | `testwise flaky` | Tests seen flaky, and how often |
 | `testwise stop` | Stops the daemon |
+
+Every command also takes `-P<name>` or `-P<name>=<value>` (repeatable), which testwise gives to every Gradle run it makes, for a build whose test tasks have optional tests (`testwise test -Pslow`). Without it testwise adds nothing, so the optional tests stay off. A property is part of every fingerprint, so an answer from a run without it is never reused for a run with it.
+
+Test classes with nested classes (JUnit 5 `@Nested`) are one class to testwise: they run with the class around them and are reported under it, as `Inner > case`. The classes to run go to Gradle in a file, so a build with any number of test classes works on a system with a short command-line limit.
 
 Every command takes `--json`. The exit code is 0 when all is well and 1 when a test failed, the project did not compile, or the command could not run.
 
