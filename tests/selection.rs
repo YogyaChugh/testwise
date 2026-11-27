@@ -61,6 +61,11 @@ fn every_row_of_the_selection_table() {
     let selector = Selector::new(&model, &index, &with_edge, &no_inline);
     let edge = names(selector.select(&[fixture.path("notes/plugin.txt")]).picked.into_keys());
     assert_eq!(edge, set(&["BannerTest"]), "an edge in testwise.toml picks the named test");
+
+    let listed: ProjectConfig = toml::from_str("build-files = [\"notes/plugin.txt\"]").unwrap();
+    let selector = Selector::new(&model, &index, &listed, &no_inline);
+    let everything_picked = names(selector.select(&[fixture.path("notes/plugin.txt")]).picked.into_keys());
+    assert_eq!(everything_picked, everything, "a file listed under build-files is read by the build, so it runs everything");
 }
 
 fn toml_edge(file: &str, test: &str) -> ProjectConfig {

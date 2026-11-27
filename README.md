@@ -66,6 +66,9 @@ A class name written as text, such as `Class.forName("app.Plugin")`, is read as 
 
 [full-run]
 every = 20
+
+# files the build reads as data (a list its build script turns into test inputs): a change runs everything
+build-files = ["tools/test-list.txt"]
 ```
 
 And `testwise test --all` runs every test. With `every = 20` testwise does that by itself on every 20th run, and if a test fails in a full run that the changes since the last run did not pick, it says so loudly (`SELECTION MISS`). That is a bug in selection, and you should hear about it.

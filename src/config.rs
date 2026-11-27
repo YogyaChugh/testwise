@@ -15,6 +15,8 @@ use std::path::Path;
 /// ```
 ///
 /// `edges` adds a link that bytecode cannot show: when the file changes, the named tests run.
+/// `build-files` names files, relative to the project folder, that the build reads as data (a list its build script turns
+/// into test inputs, say): a change to one is treated like a change to a build file, so everything runs.
 /// `every` makes every Nth run a full one, so a test that selection wrongly skipped shows up.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct ProjectConfig {
@@ -22,6 +24,8 @@ pub struct ProjectConfig {
     pub edges: BTreeMap<String, Vec<String>>,
     #[serde(default, rename = "full-run")]
     pub full_run: FullRun,
+    #[serde(default, rename = "build-files")]
+    pub build_files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

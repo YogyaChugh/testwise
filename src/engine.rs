@@ -387,7 +387,13 @@ impl Engine {
         let gradle = Gradle::new(root, &self.home, &request.properties);
         let all_files = walk_project(root);
         let files = state.current_files(&all_files);
-        let model_inputs: Vec<String> = request.properties.iter().map(|p| format!("property {p}")).chain([format!("init-script {}", crate::gradle::init_script_hash())]).collect();
+        let model_inputs: Vec<String> = request
+            .properties
+            .iter()
+            .map(|p| format!("property {p}"))
+            .chain([format!("init-script {}", crate::gradle::init_script_hash())])
+            .chain(config.build_files.iter().map(|file| format!("build-file {file} {}", crate::util::sha256_file(&root.join(file)))))
+            .collect();
         let build_hash = state.build_files_hash(&all_files, &model_inputs);
         let model = match state.cached_model(&build_hash) {
             Some(model) => model,

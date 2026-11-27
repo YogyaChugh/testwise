@@ -50,7 +50,7 @@ impl<'a> Selector<'a> {
         let mut picked: BTreeMap<String, Vec<Reason>> = BTreeMap::new();
         for file in changed_files {
             let relative = relative_to(&self.model.root_dir, file);
-            if is_build_file(&relative) {
+            if is_build_file(&relative) || self.config.build_files.contains(&relative) {
                 return self.everything(&format!("build file changed: {relative}"));
             }
             let Some(owner) = self.model.module_of(file) else {
