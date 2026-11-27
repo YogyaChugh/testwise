@@ -1,0 +1,115 @@
+//! What testwise knows about a Gradle build: its modules, their source sets and their test tasks.
+//! The init script writes this as JSON; the field names match it.
+
+use crate::util::is_inside;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectModel {
+    pub root_dir: String,
+    pub modules: Vec<Module>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Module {
+    pub path: String,
+    pub dir: String,
+    pub source_sets: Vec<SourceSet>,
+    pub test_tasks: Vec<TestTask>,
+    pub project_deps: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SourceSet {
+    pub name: String,
+    pub source_dirs: Vec<String>,
+    pub resource_dirs: Vec<String>,
+    pub classes_dirs: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TestTask {
+    pub name: String,
+    pub path: String,
+    pub framework: String,
+    pub test_classes_dirs: Vec<String>,
+    pub classpath_jars: Vec<String>,
+    pub input_files: Vec<String>,
+    pub jvm_args: Vec<String>,
+    pub system_properties: std::collections::BTreeMap<String, String>,
+    pub jdk: String,
+    pub results_dir: String,
+}
+
+impl ProjectModel {
+    pub fn module(&self, path: &str) -> Option<&Module> {
+        self.modules.iter().find(|module| module.path == path)
+    }
+
+    /// The module whose folder is the deepest one containing `path`, or none if the path is outside all of them.
+    pub fn module_of(&self, path: &str) -> Option<&Module> {
+        self.modules.iter().filter(|module| is_inside(&module.dir, path)).max_by_key(|module| module.dir.len())
+    }
+
+    /// The module itself and every module that depends on it, directly or through others.
+    pub fn dependents_of(&self, module_path: &str) -> BTreeSet<String> {
+        let mut result: BTreeSet<String> = BTreeSet::from([module_path.to_string()]);
+        loop {
+            let before = result.len();
+            for module in &self.modules {
+                if !result.contains(&module.path) && module.project_deps.iter().any(|dep| result.contains(dep)) {
+                    result.insert(module.path.clone());
+                }
+            }
+            if result.len() == before {
+                return result;
+            }
+        }
+    }
+}
+
+impl Module {    pub fn is_test_set(&self, set: &SourceSet) -> bool {
+        self.test_tasks.iter().any(|task| set.classes_dirs.iter().any(|dir| task.test_classes_dirs.contains(dir)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn module(path: &str, dir: &str, deps: &[&str]) -> Module {
+        Module {
+            path: path.into(),
+            dir: dir.into(),
+            project_deps: deps.iter().map(|d| d.to_string()).collect(),
+            ..Module::default()
+        }
+    }
+
+    fn model() -> ProjectModel {
+        ProjectModel {
+            root_dir: "/r".into(),
+            modules: vec![module(":", "/r", &[]), module(":base", "/r/base", &[]), module(":core", "/r/core", &[":base"]), module(":app", "/r/app", &[":core"])],
+        }
+    }
+
+    #[test]
+    fn dependents_follow_the_chain_and_include_the_module() {
+        let all = model().dependents_of(":base");
+        assert_eq!(all.into_iter().collect::<Vec<_>>(), vec![":app", ":base", ":core"]);
+        assert_eq!(model().dependents_of(":app").len(), 1);
+    }
+
+    #[test]
+    fn the_deepest_module_owns_a_path() {
+        let model = model();
+        assert_eq!(model.module_of("/r/core/src/A.kt").unwrap().path, ":core");
+        assert_eq!(model.module_of("/r/notes.txt").unwrap().path, ":");
+        assert!(model.module_of("/elsewhere/x").is_none());
+    }
+}

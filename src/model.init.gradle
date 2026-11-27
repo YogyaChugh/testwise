@@ -1,0 +1,91 @@
+// Passed to Gradle with -I by testwise. It changes nothing in the build except one report setting; it only writes
+// a description of the projects to the file named by -Ptestwise.model.
+
+allprojects {
+    tasks.withType(Test).configureEach {
+        reports.junitXml.outputPerTestCase = true
+    }
+}
+
+gradle.rootProject { rootProject ->
+    rootProject.tasks.register('testwiseModel') {
+        doLast {
+            writeModel(rootProject.gradle)
+        }
+    }
+}
+
+void writeModel(g) {
+    def target = g.rootProject.findProperty('testwise.model')
+    if (target == null) {
+        return
+    }
+    def n = { File f -> f.absolutePath.replace(File.separator, '/') }
+    def jdk = System.getProperty('java.version')
+    def modules = g.rootProject.allprojects.collect { p ->
+        def sourceSets = []
+        def testTasks = []
+        def projectDeps = [] as Set
+        def ext = p.extensions.findByName('sourceSets')
+        if (ext != null) {
+            ext.each { ss ->
+                def resourceDirs = ss.resources.srcDirs
+                sourceSets << [
+                    name         : ss.name,
+                    sourceDirs   : (ss.allSource.srcDirs - resourceDirs).collect { n(it) }.sort(),
+                    resourceDirs : resourceDirs.collect { n(it) }.sort(),
+                    classesDirs  : ss.output.classesDirs.files.collect { n(it) }.sort(),
+                    resourcesDir : (ss.output.resourcesDir == null ? null : n(ss.output.resourcesDir))
+                ]
+                [ss.compileClasspathConfigurationName, ss.runtimeClasspathConfigurationName].each { name ->
+                    def conf = p.configurations.findByName(name)
+                    if (conf != null) {
+                        conf.allDependencies.each { d ->
+                            if (d instanceof org.gradle.api.artifacts.ProjectDependency) {
+                                projectDeps << d.path
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        p.tasks.withType(Test).each { t ->
+            def jars = t.classpath.files.findAll { it.isFile() }.collect { it.name }.sort()
+            def classDirs = t.testClassesDirs.files
+            def declared = (t.inputs.files.files - t.classpath.files).findAll { f ->
+                !classDirs.any { dir -> f.toPath().startsWith(dir.toPath()) }
+            }
+            def launcherJdk = jdk
+            try {
+                launcherJdk = t.javaLauncher.get().metadata.jvmVersion
+            } catch (Throwable ignored) {
+            }
+            testTasks << [
+                name           : t.name,
+                path           : t.path,
+                framework      : t.options.class.simpleName.replaceAll('_Decorated$', ''),
+                testClassesDirs: t.testClassesDirs.files.collect { n(it) }.sort(),
+                classpathJars  : jars,
+                inputFiles     : declared.findAll { it.exists() }.collect { n(it) }.sort(),
+                jvmArgs        : (t.jvmArgs ?: []).collect { it.toString() },
+                systemProperties: t.systemProperties.collectEntries { k, v -> [(k.toString()): String.valueOf(v)] },
+                jdk            : launcherJdk,
+                resultsDir     : n(t.reports.junitXml.outputLocation.get().asFile)
+            ]
+        }
+        [
+            path        : p.path,
+            dir         : n(p.projectDir),
+            buildFile   : (p.buildFile == null ? null : n(p.buildFile)),
+            sourceSets  : sourceSets,
+            testTasks   : testTasks,
+            projectDeps : projectDeps.toList().sort()
+        ]
+    }
+    def out = new File(target.toString())
+    out.parentFile.mkdirs()
+    out.text = groovy.json.JsonOutput.toJson([
+        rootDir: n(g.rootProject.projectDir),
+        modules: modules
+    ])
+}

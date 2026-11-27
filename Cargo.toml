@@ -1,0 +1,39 @@
+[package]
+name = "testwise"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Runs only the tests your changes can affect, and tells you the result in a few lines."
+
+[lib]
+name = "testwise"
+path = "src/lib.rs"
+
+[[bin]]
+name = "testwise"
+path = "src/main.rs"
+
+[dependencies]
+# Command line: subcommands, flags and the help text.
+clap = { version = "4", features = ["derive"] }
+# JSON for the daemon protocol, the stored results and the --json answers.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# SHA-256 for file hashes and test fingerprints.
+sha2 = "0.10"
+# Reads Gradle's JUnit XML result files. Small, no unsafe code, no other dependencies.
+roxmltree = "0.20"
+# Reads the optional testwise.toml of a project.
+toml = "0.8"
+# The daemon's local HTTP server. Blocking and tiny; no async runtime needed.
+tiny_http = "0.12"
+# Total and free memory on Windows, macOS and Linux, for the queue's memory slots.
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
+# Random bytes from the operating system for the daemon's access token.
+getrandom = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
