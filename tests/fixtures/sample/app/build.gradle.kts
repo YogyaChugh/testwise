@@ -11,4 +11,8 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // The optional tests of CartTest run only when the build is given -Poptional.
+    systemProperty("fixture.optional", providers.gradleProperty("optional").isPresent.toString())
+    // A folder of another module that these tests read.
+    inputs.dir(file("../core/data"))
 }

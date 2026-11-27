@@ -50,7 +50,7 @@ fn failing(model: &ProjectModel) -> (BTreeSet<String>, usize) {
     let mut failed = BTreeSet::new();
     let mut seen = 0;
     for task in model.modules.iter().flat_map(|m| &m.test_tasks) {
-        for (class, result) in junit::read_directory(Path::new(&task.results_dir)) {
+        for (class, result) in junit::read_directory(Path::new(&task.results_dir), None) {
             seen += 1;
             if result.failed() {
                 failed.insert(class);
@@ -64,7 +64,7 @@ fn failing(model: &ProjectModel) -> (BTreeSet<String>, usize) {
 fn every_failing_test_was_picked() {
     let fixture = Fixture::new();
     let (model, _) = fixture.build();
-    let gradle = Gradle::new(&fixture.root, &fixture.home);
+    let gradle = Gradle::new(&fixture.root, &fixture.home, &[]);
 
     let covered: BTreeSet<String> = MUTATIONS.iter().map(|(file, _, _)| file.to_string()).collect();
     let all = production_files(&fixture, &model);

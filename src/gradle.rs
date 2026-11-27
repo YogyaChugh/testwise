@@ -10,6 +10,11 @@ use std::process::{Command, Stdio};
 
 const INIT_SCRIPT: &str = include_str!("model.init.gradle");
 
+/// A fingerprint of the init script. A model read by another version of the script may lack what this version needs.
+pub fn init_script_hash() -> String {
+    crate::util::sha256_hex(INIT_SCRIPT.as_bytes())
+}
+
 /// What came back from a Gradle run: whether it succeeded and what Gradle printed.
 pub struct Outcome {
     pub succeeded: bool,
@@ -19,22 +24,31 @@ pub struct Outcome {
 pub struct Gradle {
     root: PathBuf,
     init_script: PathBuf,
+    selection_file: PathBuf,
+    /// Project properties the user asked for (`-Pheavy`), given to every Gradle run.
+    properties: Vec<String>,
 }
 
 impl Gradle {
-    pub fn new(root: &Path, home: &Home) -> Gradle {
-        Gradle { root: root.to_path_buf(), init_script: home.init_script() }
+    pub fn new(root: &Path, home: &Home, properties: &[String]) -> Gradle {
+        Gradle {
+            root: root.to_path_buf(),
+            init_script: home.init_script(),
+            selection_file: home.project_dir(root).join("selection.txt"),
+            properties: properties.to_vec(),
+        }
     }
-
     /// Reads the project's modules, source sets and test tasks by running Gradle with a small init script.
     pub fn read_model(&self) -> Result<ProjectModel, String> {
         self.write_init_script()?;
-        let target = std::env::temp_dir().join(format!("testwise-model-{}-{}.json", std::process::id(), crate::util::now_seconds()));
+        let target = crate::util::unique_temp_path("testwise-model", "json");
         let outcome = self.run(&[
             "-I".to_string(),
             slashed(&self.init_script),
             format!("-Ptestwise.model={}", slashed(&target)),
             "testwiseModel".to_string(),
+            // The model task reads the whole build while it runs, which the configuration cache refuses.
+            "--no-configuration-cache".to_string(),
             "--quiet".to_string(),
         ])?;
         let text = std::fs::read_to_string(&target);
@@ -52,17 +66,17 @@ impl Gradle {
     }
 
     /// Runs the given test classes, each task forced to run again. A failing test is not an error here;
-    /// the caller reads the result files.
+    /// the caller reads the result files. The classes go to Gradle in a file read by the init script, because a build with
+    /// hundreds of tests would not fit on a command line (Windows allows about 8,000 characters for a batch file).
     pub fn run_tests(&self, classes_by_task: &BTreeMap<String, Vec<String>>) -> Result<Outcome, String> {
         self.write_init_script()?;
-        let mut args = vec!["-I".to_string(), slashed(&self.init_script)];
-        for (task, classes) in classes_by_task {
+        let listing: String = classes_by_task.iter().flat_map(|(task, classes)| classes.iter().map(move |class| format!("{task}	{class}
+"))).collect();
+        write_atomic(&self.selection_file, listing.as_bytes()).map_err(|e| format!("Cannot write {}: {e}", self.selection_file.display()))?;
+        let mut args = vec!["-I".to_string(), slashed(&self.init_script), format!("-Ptestwise.selection={}", slashed(&self.selection_file))];
+        for task in classes_by_task.keys() {
             args.push(task.clone());
             args.push("--rerun".to_string());
-            for class in classes {
-                args.push("--tests".to_string());
-                args.push(class.clone());
-            }
         }
         args.push("--continue".to_string());
         self.run(&args)
@@ -77,7 +91,7 @@ impl Gradle {
     fn run(&self, args: &[String]) -> Result<Outcome, String> {
         let (program, is_wrapper) = self.program();
         let mut command = Command::new(&program);
-        command.args(args).arg("--console=plain").current_dir(&self.root).stdin(Stdio::null());
+        command.args(args).args(self.properties.iter().map(|property| format!("-P{property}"))).arg("--console=plain").current_dir(&self.root).stdin(Stdio::null());
         let output = no_window(&mut command)
             .output()
             .map_err(|e| {

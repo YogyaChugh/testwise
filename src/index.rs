@@ -211,11 +211,20 @@ fn find_tests(model: &ProjectModel, classes: &BTreeMap<String, IndexedClass>) ->
     tests.into_iter().collect()
 }
 
+/// A top-level class is a test when it has test methods, itself or through a superclass, or when a class nested in it has
+/// (JUnit 5's `@Nested`). Nested classes are never tests of their own: they run, and are reported, with the class around them.
 fn is_test(candidate: &IndexedClass, classes: &BTreeMap<String, IndexedClass>) -> bool {
     let simple = candidate.info.name.rsplit('/').next().unwrap_or("");
     if candidate.info.is_abstract || simple.contains('$') {
         return false;
     }
+    let nested_prefix = format!("{}$", candidate.info.name);
+    let mut nested = classes.range(nested_prefix.clone()..).take_while(|(name, _)| name.starts_with(&nested_prefix)).map(|(_, class)| class);
+    has_test_methods(candidate, classes) || nested.any(|class| has_test_methods(class, classes))
+}
+
+/// True when the class or one of its superclasses in the project has a test method.
+fn has_test_methods(candidate: &IndexedClass, classes: &BTreeMap<String, IndexedClass>) -> bool {
     let mut current = Some(candidate);
     let mut seen = BTreeSet::new();
     while let Some(class) = current {
@@ -228,4 +237,41 @@ fn is_test(candidate: &IndexedClass, classes: &BTreeMap<String, IndexedClass>) -
         current = class.info.super_name.as_ref().and_then(|name| classes.get(name));
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn class(name: &str, has_test_methods: bool, super_name: Option<&str>) -> (String, IndexedClass) {
+        let info = ClassInfo {
+            name: name.to_string(),
+            hash: String::new(),
+            source_file: None,
+            super_name: super_name.map(str::to_string),
+            is_abstract: false,
+            refs: Vec::new(),
+            has_test_methods,
+            declares_constant: false,
+            inline_calls: Vec::new(),
+        };
+        (name.to_string(), IndexedClass { info, module: ":m".into(), source_set: "test".into(), class_file: format!("/b/{name}.class") })
+    }
+
+    #[test]
+    fn a_class_whose_tests_are_all_nested_is_a_test_and_the_nested_classes_are_not() {
+        let classes: BTreeMap<String, IndexedClass> = [
+            class("p/OnlyNestedTest", false, None),
+            class("p/OnlyNestedTest$Inner", true, None),
+            class("p/OnlyNestedTest$Inner$Deeper", false, None),
+            class("p/HelperLookalike", false, None),
+            class("p/HelperLookalike$Lambda$1", false, None),
+            class("p/PlainTest", true, None),
+            class("p/Sub", false, Some("p/PlainTest")),
+        ]
+        .into_iter()
+        .collect();
+        let tests: Vec<&str> = classes.values().filter(|c| is_test(c, &classes)).map(|c| c.info.name.as_str()).collect();
+        assert_eq!(tests, vec!["p/OnlyNestedTest", "p/PlainTest", "p/Sub"]);
+    }
 }

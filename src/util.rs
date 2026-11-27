@@ -136,6 +136,14 @@ pub fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
     }
 }
 
+/// A path in the temporary folder that no other call, thread or program gets. The daemon reads the models of several
+/// folders at once in one process, so the process number and the time alone would give two of them the same file.
+pub fn unique_temp_path(stem: &str, extension: &str) -> PathBuf {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("{stem}-{}-{call}-{}.{extension}", std::process::id(), now_seconds()))
+}
+
 /// The current time as seconds since 1970. Stored with runs; nothing the engine decides depends on it.
 pub fn now_seconds() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -223,5 +231,11 @@ mod tests {
         assert!(is_build_file("gradle/wrapper/gradle-wrapper.properties"));
         assert!(is_build_file("buildSrc/src/main/kotlin/x.kt"));
         assert!(!is_build_file("core/src/main/kotlin/Pricing.kt"));
+    }
+
+    #[test]
+    fn two_scratch_paths_asked_for_at_once_are_never_the_same() {
+        let paths: std::collections::BTreeSet<PathBuf> = (0..50).map(|_| unique_temp_path("testwise-x", "json")).collect();
+        assert_eq!(paths.len(), 50);
     }
 }

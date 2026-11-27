@@ -130,7 +130,7 @@ impl Engine {
         let previous_inline = state.inline_files();
         let selector = Selector::new(&plan.model, &plan.index, &plan.config, &previous_inline);
         let selection = self.pick(&plan, &selector, full, scheduled_full);
-        let fingerprinter = Fingerprinter::new(&plan.model, &plan.index, &plan.config);
+        let fingerprinter = Fingerprinter::new(&plan.model, &plan.index, &plan.config, &request.properties);
         let fingerprints: BTreeMap<String, String> = plan.index.tests.iter().map(|t| (t.name.clone(), fingerprinter.fingerprint(t))).collect();
 
         let mut reasons = selection.picked;
@@ -281,7 +281,7 @@ impl Engine {
         let previous_inline = state.inline_files();
         let selector = Selector::new(&plan.model, &plan.index, &plan.config, &previous_inline);
         let selection = self.pick(&plan, &selector, request.all, false);
-        let fingerprinter = Fingerprinter::new(&plan.model, &plan.index, &plan.config);
+        let fingerprinter = Fingerprinter::new(&plan.model, &plan.index, &plan.config, &request.properties);
         let mut picked = Vec::new();
         let mut all_reasons = BTreeMap::new();
         for test in &plan.index.tests {
@@ -384,10 +384,11 @@ impl Engine {
 
     /// Reads the model, compiles, indexes and works out which files changed.
     fn prepare(&self, root: &Path, state: &ProjectState, config: ProjectConfig, request: &Request) -> Result<Plan, Stop> {
-        let gradle = Gradle::new(root, &self.home);
+        let gradle = Gradle::new(root, &self.home, &request.properties);
         let all_files = walk_project(root);
         let files = state.current_files(&all_files);
-        let build_hash = state.build_files_hash(&all_files);
+        let model_inputs: Vec<String> = request.properties.iter().map(|p| format!("property {p}")).chain([format!("init-script {}", crate::gradle::init_script_hash())]).collect();
+        let build_hash = state.build_files_hash(&all_files, &model_inputs);
         let model = match state.cached_model(&build_hash) {
             Some(model) => model,
             None => {

@@ -7,6 +7,7 @@ use crate::model::ProjectModel;
 use crate::results::{CaseResult, CaseStatus, ClassResult};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::SystemTime;
 
 /// Runs `tests` once. A class with no result file gets a failed result that says so, never a silent pass.
 pub fn run(gradle: &Gradle, model: &ProjectModel, tests: &[TestClass]) -> Result<BTreeMap<String, ClassResult>, String> {
@@ -18,11 +19,12 @@ pub fn run(gradle: &Gradle, model: &ProjectModel, tests: &[TestClass]) -> Result
         by_task.entry(test.task.clone()).or_default().push(test.name.clone());
     }
     by_task.values_mut().for_each(|classes| classes.sort());
+    let started = SystemTime::now();
     let outcome = gradle.run_tests(&by_task)?;
     let mut results = BTreeMap::new();
     for (task_path, classes) in &by_task {
         let task = model.modules.iter().flat_map(|m| &m.test_tasks).find(|t| &t.path == task_path);
-        let found = task.map(|t| junit::read_directory(Path::new(&t.results_dir))).unwrap_or_default();
+        let found = task.map(|t| junit::read_directory(Path::new(&t.results_dir), Some(started))).unwrap_or_default();
         for class in classes {
             results.insert(class.clone(), found.get(class).cloned().unwrap_or_else(|| no_result(class, &outcome.output)));
         }

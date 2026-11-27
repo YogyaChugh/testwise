@@ -53,13 +53,16 @@ impl ProjectState {
 
     // The model.
 
-    /// The hash of every file that shapes the build. When it changes, the model is read again.
-    pub fn build_files_hash(&self, files: &[String]) -> String {
-        let parts: Vec<String> = files
+    /// The hash of every file that shapes the build, and of `extra`: whatever else the model depends on (the properties given to
+    /// Gradle, since a property can change which tests a task has, and the script that reads the model). When it changes, the
+    /// model is read again.
+    pub fn build_files_hash(&self, files: &[String], extra: &[String]) -> String {
+        let mut parts: Vec<String> = files
             .iter()
             .filter(|file| is_build_file(&relative_to(&self.root, file)))
             .map(|file| format!("{file} {}", sha256_file(Path::new(file))))
             .collect();
+        parts.extend(extra.iter().cloned());
         sha256_hex(parts.join("\n").as_bytes())
     }
 
@@ -194,5 +197,25 @@ impl ProjectState {
 
     fn write<T: Serialize>(&self, name: &str, value: &T) {
         let _ = write_atomic(&self.dir.join(name), serde_json::to_string(value).unwrap_or_default().as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_read_with_other_inputs_is_not_reused() {
+        let dir = std::env::temp_dir().join(format!("testwise-state-model-{}", std::process::id()));
+        let state = ProjectState::new(dir.clone(), "/p".to_string());
+        let old_script = state.build_files_hash(&[], &["init-script one".to_string()]);
+        let new_script = state.build_files_hash(&[], &["init-script two".to_string()]);
+        let with_property = state.build_files_hash(&[], &["init-script one".to_string(), "property heavy".to_string()]);
+        assert_ne!(old_script, new_script);
+        assert_ne!(old_script, with_property);
+        state.save_model(&old_script, &ProjectModel::default());
+        assert!(state.cached_model(&old_script).is_some());
+        assert!(state.cached_model(&new_script).is_none(), "a model written by another script may lack what this one needs");
+        let _ = fs::remove_dir_all(dir);
     }
 }

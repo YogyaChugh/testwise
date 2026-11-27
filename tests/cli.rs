@@ -75,7 +75,7 @@ fn affected_shows_the_picks_and_runs_nothing() {
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("1 of 7 test classes would be picked"), "{text}");
     assert!(text.contains("BannerTest"), "{text}");
-    assert!(text.contains("Banner.kt is reached: sample.app.BannerTest -> sample.app.Banner"), "{text}");
+    assert!(text.contains("Banner.kt is reached: sample.app.BannerTest -> sample.app.BannerTest$TheText -> sample.app.Banner"), "a nested class is on the way from its outer class: {text}");
     let (json, _) = fixture.testwise(&["affected", "--no-daemon", "--json"]);
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value["picked"][0]["test"], "sample.app.BannerTest");
@@ -190,4 +190,36 @@ fn a_folder_without_a_gradle_project_gets_a_plain_message() {
     let _ = std::fs::remove_dir_all(&folder);
     assert!(text.starts_with("No Gradle project found"), "{text}");
     assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn a_gradle_property_reaches_gradle_and_optional_tests_run_only_when_asked() {
+    let fixture = Fixture::new();
+    let (text, code) = fixture.testwise(&["test", "--no-daemon"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("10 passed"), "the optional test is skipped by default:\n{text}");
+
+    let (text, code) = fixture.testwise(&["test", "-Poptional", "--no-daemon"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("11 passed"), "-Poptional reached the build, and no answer from the run without it was reused:\n{text}");
+    assert!(text.contains("ran 7 test classes"), "{text}");
+
+    let (text, code) = fixture.testwise(&["test", "--no-daemon"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("0 of 7 test classes picked") && text.contains("ran 0 test classes"), "the answers of the first run are still in the store, so nothing is picked:
+{text}");
+}
+
+#[test]
+fn a_run_of_every_class_does_not_put_them_on_the_command_line() {
+    // A build with hundreds of test classes would overflow the command line of a batch file on Windows, so the classes to run
+    // go to Gradle in a file that the init script reads.
+    let fixture = Fixture::new();
+    let (text, code) = fixture.testwise(&["test", "--all", "--no-daemon"]);
+    assert_eq!(code, 0, "{text}");
+    let selection = std::fs::read_to_string(
+        std::fs::read_dir(fixture.home.dir.join("projects")).unwrap().flatten().next().unwrap().path().join("selection.txt"),
+    )
+    .unwrap();
+    assert_eq!(selection.lines().count(), 7, "the classes went to Gradle in a file:\n{selection}");
 }

@@ -1,9 +1,25 @@
-// Passed to Gradle with -I by testwise. It changes nothing in the build except one report setting; it only writes
-// a description of the projects to the file named by -Ptestwise.model.
+// Passed to Gradle with -I by testwise. It changes nothing in the build except one report setting and, when testwise asks, the filter
+// of the test tasks; it writes a description of the projects to the file named by -Ptestwise.model.
+
+// A file of "<task path><TAB><class name>" lines, named by -Ptestwise.selection: only those classes run, nested classes included.
+def selected = [:]
+def selectionFile = gradle.startParameter.projectProperties['testwise.selection']
+if (selectionFile != null) {
+    new File(selectionFile).eachLine { line ->
+        def tab = line.indexOf('\t')
+        if (tab > 0) {
+            selected.get(line.substring(0, tab), []) << line.substring(tab + 1)
+        }
+    }
+}
 
 allprojects {
-    tasks.withType(Test).configureEach {
-        reports.junitXml.outputPerTestCase = true
+    tasks.withType(Test).configureEach { t ->
+        t.reports.junitXml.outputPerTestCase = true
+        selected[t.path]?.each { name ->
+            t.filter.includeTestsMatching(name)
+            t.filter.includeTestsMatching(name + '$*')
+        }
     }
 }
 
@@ -50,10 +66,14 @@ void writeModel(g) {
             }
         }
         p.tasks.withType(Test).each { t ->
-            def jars = t.classpath.files.findAll { it.isFile() }.collect { it.name }.sort()
+            // A project's own jar is on the classpath before the build has made it, so the list must not depend on the file existing.
+            def jars = t.classpath.files.findAll { it.isFile() || it.name.endsWith('.jar') }.collect { it.name }.sort()
             def classDirs = t.testClassesDirs.files
             def declared = (t.inputs.files.files - t.classpath.files).findAll { f ->
                 !classDirs.any { dir -> f.toPath().startsWith(dir.toPath()) }
+            }
+            def roots = declaredRoots(t).findAll { root ->
+                !t.classpath.files.contains(root) && !classDirs.any { dir -> root.toPath().startsWith(dir.toPath()) || dir.toPath().startsWith(root.toPath()) }
             }
             def launcherJdk = jdk
             try {
@@ -67,6 +87,7 @@ void writeModel(g) {
                 testClassesDirs: t.testClassesDirs.files.collect { n(it) }.sort(),
                 classpathJars  : jars,
                 inputFiles     : declared.findAll { it.exists() }.collect { n(it) }.sort(),
+                inputRoots     : roots.collect { n(it) }.sort(),
                 jvmArgs        : (t.jvmArgs ?: []).collect { it.toString() },
                 systemProperties: t.systemProperties.collectEntries { k, v -> [(k.toString()): String.valueOf(v)] },
                 jdk            : launcherJdk,
@@ -88,4 +109,28 @@ void writeModel(g) {
         rootDir: n(g.rootProject.projectDir),
         modules: modules
     ])
+}
+
+// The files and folders a task declared as inputs, as they were written (a folder stays one entry, whatever is in it now).
+// This reads Gradle's internal property list; if that changes, there are no roots and the listed files are all testwise has.
+Set<File> declaredRoots(task) {
+    def roots = [] as Set<File>
+    try {
+        def visitor = [
+            visitInputFileProperty: { Object... args ->
+                def value = args.find { it instanceof org.gradle.internal.properties.PropertyValue }?.call()
+                if (value instanceof File) {
+                    roots << value
+                } else if (value instanceof Iterable) {
+                    value.each { if (it instanceof File) roots << it }
+                }
+            },
+            visitInputProperty: { Object... args -> },
+            visitServiceReference: { Object... args -> }
+        ] as org.gradle.internal.properties.PropertyVisitor
+        task.inputs.visitRegisteredProperties(visitor)
+    } catch (Throwable ignored) {
+        roots.clear()
+    }
+    return roots
 }

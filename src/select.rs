@@ -53,13 +53,9 @@ impl<'a> Selector<'a> {
             if is_build_file(&relative) {
                 return self.everything(&format!("build file changed: {relative}"));
             }
-            let Some(module) = self.model.module_of(file) else {
+            let Some(owner) = self.model.module_of(file) else {
                 return self.everything(&format!("changed outside every module: {relative}"));
             };
-            let tests_of_module: Vec<&TestClass> = self.index.tests.iter().filter(|t| t.module == module.path).collect();
-            let dependents = self.model.dependents_of(&module.path);
-            let tests_of_dependents: Vec<&TestClass> = self.index.tests.iter().filter(|t| dependents.contains(&t.module)).collect();
-            let mut matched = false;
             let mut pick = |tests: &[&TestClass], reason: Reason| {
                 for test in tests {
                     let reasons = picked.entry(test.name.clone()).or_default();
@@ -68,6 +64,7 @@ impl<'a> Selector<'a> {
                     }
                 }
             };
+            let mut matched = false;
 
             if let Some(names) = self.config.edges.get(&relative) {
                 matched = true;
@@ -75,43 +72,62 @@ impl<'a> Selector<'a> {
                     self.index.tests.iter().filter(|t| names.iter().any(|n| t.name == *n || t.name.ends_with(&format!(".{n}")))).collect();
                 pick(&named, Reason::new(format!("listed in testwise.toml: {relative}")));
             }
-            for task in &module.test_tasks {
-                if task.input_files.iter().any(|input| is_inside(input, file)) {
-                    matched = true;
-                    let of_task: Vec<&TestClass> = self.index.tests.iter().filter(|t| t.task == task.path).collect();
-                    pick(&of_task, Reason::new(format!("input of {}: {relative}", task.path)));
-                }
-            }
-            for set in &module.source_sets {
-                let is_test_set = module.is_test_set(set);
-                if set.source_dirs.iter().any(|dir| is_inside(dir, file)) {
-                    matched = true;
-                    let classes = self.index.classes_of_source(file);
-                    let scope = if is_test_set { &tests_of_module } else { &tests_of_dependents };
-                    if classes.is_empty() {
-                        pick(scope, Reason::new(format!("no compiled class is known for {relative}, so every test of its module and the modules above")));
-                    } else if self.previous_inline_files.contains(file) || classes.iter().any(|c| self.index.declares_inlined(c)) {
-                        pick(scope, Reason::new(format!("{relative} declares a constant or an inline function, which other classes copy")));
-                    } else {
-                        for test in &self.index.tests {
-                            let reach = &self.reaches[&test.name];
-                            if let Some(hit) = classes.iter().find(|c| reach.contains_key(*c)) {
-                                let chain: Vec<String> = DependencyIndex::chain(reach, hit).iter().map(|c| c.replace('/', ".")).collect();
-                                pick(&[test], Reason { text: format!("{relative} is reached: {}", chain.join(" -> ")), chain });
-                            }
-                        }
+            // A file belongs to every module that compiles it or declares it as an input, not only to the module whose folder it is in:
+            // a module may compile a source folder of another, and a test task may read files of any module.
+            for module in &self.model.modules {
+                for task in &module.test_tasks {
+                    if task.reads(file) {
+                        matched = true;
+                        let of_task: Vec<&TestClass> = self.index.tests.iter().filter(|t| t.task == task.path).collect();
+                        pick(&of_task, Reason::new(format!("input of {}: {relative}", task.path)));
                     }
                 }
-                if set.resource_dirs.iter().any(|dir| is_inside(dir, file)) {
-                    matched = true;
-                    let scope = if is_test_set { &tests_of_module } else { &tests_of_dependents };
-                    pick(scope, Reason::new(format!("resource changed: {relative}")));
+                let tests_of_module = self.tests_of(&BTreeSet::from([module.path.clone()]));
+                let tests_of_dependents = self.tests_of(&self.model.dependents_of(&module.path));
+                for set in &module.source_sets {
+                    let scope = if module.is_test_set(set) { &tests_of_module } else { &tests_of_dependents };
+                    if set.source_dirs.iter().any(|dir| is_inside(dir, file)) {
+                        matched = true;
+                        self.pick_for_source(file, &relative, scope, &mut pick);
+                    }
+                    if set.resource_dirs.iter().any(|dir| is_inside(dir, file)) {
+                        matched = true;
+                        pick(scope, Reason::new(format!("resource changed: {relative}")));
+                    }
                 }
             }
             if !matched {
-                pick(&tests_of_module, Reason::new(format!("file inside the module: {relative}")));
+                pick(&self.tests_of(&BTreeSet::from([owner.path.clone()])), Reason::new(format!("file inside the module: {relative}")));
             }
         }
         Selection { picked }
+    }
+
+    fn tests_of(&self, modules: &BTreeSet<String>) -> Vec<&TestClass> {
+        self.index.tests.iter().filter(|t| modules.contains(&t.module)).collect()
+    }
+
+    /// The tests a changed source file affects: those that reach a class compiled from it, or all of `scope` where that cannot be told.
+    fn pick_for_source(&self, file: &str, relative: &str, scope: &[&TestClass], pick: &mut impl FnMut(&[&TestClass], Reason)) {
+        let classes = self.index.classes_of_source(file);
+        if classes.is_empty() {
+            pick(scope, Reason::new(format!("no compiled class is known for {relative}, so every test of its module and the modules above")));
+        } else if self.previous_inline_files.contains(file) || classes.iter().any(|c| self.index.declares_inlined(c)) {
+            pick(scope, Reason::new(format!("{relative} declares a constant or an inline function, which other classes copy")));
+        } else {
+            let mut reached = false;
+            for test in &self.index.tests {
+                let reach = &self.reaches[&test.name];
+                if let Some(hit) = classes.iter().find(|c| reach.contains_key(*c)) {
+                    reached = true;
+                    let chain: Vec<String> = DependencyIndex::chain(reach, hit).iter().map(|c| c.replace('/', ".")).collect();
+                    pick(&[test], Reason { text: format!("{relative} is reached: {}", chain.join(" -> ")), chain });
+                }
+            }
+            if !reached {
+                // Code that no test uses may still shape what the tests read (it can write a generated file) or be loaded by a name made at run time.
+                pick(scope, Reason::new(format!("no test reaches the classes compiled from {relative}, so every test of its module and the modules above")));
+            }
+        }
     }
 }

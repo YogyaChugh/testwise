@@ -71,3 +71,57 @@ fn toml_edge(file: &str, test: &str) -> ProjectConfig {
     let _ = std::fs::remove_dir_all(dir);
     config
 }
+
+#[test]
+fn a_file_belongs_to_every_module_that_compiles_it_or_reads_it() {
+    let fixture = Fixture::new();
+    let (mut model, _) = fixture.build();
+    let no_inline = BTreeSet::new();
+    let config = ProjectConfig::default();
+    let everything = set(&["StringsTest", "PricingTest", "FormatTest", "ReflectiveTest", "DiscountsTest", "CartTest", "BannerTest"]);
+
+    // The lowest module also compiles a folder of a module above it, as a build may compile a folder of another module.
+    let shared_folder = fixture.path("core/src/main/kotlin");
+    let base = model.modules.iter_mut().find(|m| m.path == ":base").unwrap();
+    base.source_sets.iter_mut().find(|s| s.name == "main").unwrap().source_dirs.push(shared_folder);
+    // The tests of the top module read a folder of another module (its build file says so). Gradle gives the folder as it was
+    // declared, and a file added to it after the model was read is an input too.
+    let app_task = &model.module(":app").unwrap().test_tasks[0];
+    assert_eq!(app_task.input_roots, vec![fixture.path("core/data")], "the declared folder, as declared");
+    assert_eq!(app_task.input_files, vec![fixture.path("core/data/rates.txt")], "the files in it when the model was read");
+    std::fs::write(fixture.root.join("core/data/added-later.txt"), "x").unwrap();
+
+    let index = testwise::index::DependencyIndex::build(&model, None);
+    let selector = Selector::new(&model, &index, &config, &no_inline);
+    let select = |path: &str| names(selector.select(&[fixture.path(path)]).picked.into_keys());
+
+    assert_eq!(select("core/src/main/kotlin/sample/core/Rates.kt"), everything, "a constant in a folder that the lowest module compiles too reaches the lowest module's tests");
+    assert_eq!(select("core/data/added-later.txt"), set(&["BannerTest", "CartTest"]), "a file under a declared input folder is an input, whichever module the folder is in");
+
+    // The fingerprint sees the added file too, so a stored pass is not served for it.
+    let fingerprinter = testwise::fingerprint::Fingerprinter::new(&model, &index, &config, &[]);
+    let banner = index.tests.iter().find(|t| t.name.ends_with("BannerTest")).unwrap();
+    let with_file = fingerprinter.fingerprint(banner);
+    std::fs::remove_file(fixture.root.join("core/data/added-later.txt")).unwrap();
+    let without_file = testwise::fingerprint::Fingerprinter::new(&model, &index, &config, &[]).fingerprint(banner);
+    assert_ne!(with_file, without_file, "a file added to a declared input folder changes the fingerprint");
+
+    let heavy = ["heavy".to_string()];
+    let with_property = testwise::fingerprint::Fingerprinter::new(&model, &index, &config, &heavy).fingerprint(banner);
+    assert_ne!(without_file, with_property, "a Gradle property can change what a class runs, so it is part of the fingerprint");
+}
+
+#[test]
+fn the_model_is_the_same_before_and_after_the_build_has_run() {
+    // The first request in a fresh checkout reads the model before anything is built. Whatever the build makes later (the jar of
+    // a project the tests depend on) must not change what the model says, or the fingerprints of that first run would never
+    // match those of any later run, or of another checkout.
+    let fixture = Fixture::new();
+    let gradle = testwise::gradle::Gradle::new(&fixture.root, &fixture.home, &[]);
+    let before = gradle.read_model().expect("the model before the build");
+    assert!(gradle.compile().expect("gradle starts").succeeded);
+    let after = gradle.read_model().expect("the model after the build");
+    let classpath = |model: &testwise::model::ProjectModel, module: &str| model.module(module).unwrap().test_tasks[0].classpath_jars.clone();
+    assert_eq!(classpath(&before, ":app"), classpath(&after, ":app"));
+    assert!(classpath(&before, ":app").contains(&"core.jar".to_string()), "the jar of a project dependency, built or not");
+}

@@ -40,10 +40,20 @@ pub struct TestTask {
     pub test_classes_dirs: Vec<String>,
     pub classpath_jars: Vec<String>,
     pub input_files: Vec<String>,
+    /// The files and folders the task declared as inputs, as written (`inputFiles` lists what was in them when the model was read;
+    /// a file added later is under a root but not in that list).
+    pub input_roots: Vec<String>,
     pub jvm_args: Vec<String>,
     pub system_properties: std::collections::BTreeMap<String, String>,
     pub jdk: String,
     pub results_dir: String,
+}
+
+impl TestTask {
+    /// True when `file` is one of the task's declared inputs, or lies under a folder it declared.
+    pub fn reads(&self, file: &str) -> bool {
+        self.input_roots.iter().chain(&self.input_files).any(|input| is_inside(input, file))
+    }
 }
 
 impl ProjectModel {
@@ -73,7 +83,8 @@ impl ProjectModel {
     }
 }
 
-impl Module {    pub fn is_test_set(&self, set: &SourceSet) -> bool {
+impl Module {
+    pub fn is_test_set(&self, set: &SourceSet) -> bool {
         self.test_tasks.iter().any(|task| set.classes_dirs.iter().any(|dir| task.test_classes_dirs.contains(dir)))
     }
 }

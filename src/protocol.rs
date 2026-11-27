@@ -17,6 +17,9 @@ pub struct Request {
     pub lines: Option<String>,
     #[serde(default)]
     pub grep: Option<String>,
+    /// Gradle project properties (`heavy` or `heavy=true`, as after `-P`), given to every Gradle run and part of every fingerprint.
+    #[serde(default)]
+    pub properties: Vec<String>,
 }
 
 /// The short text for people and the same facts as JSON for programs.

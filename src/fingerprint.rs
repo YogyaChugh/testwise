@@ -13,12 +13,14 @@ pub struct Fingerprinter<'a> {
     model: &'a ProjectModel,
     index: &'a DependencyIndex,
     config: &'a ProjectConfig,
+    /// The Gradle properties of the request: `-Pheavy` can make a class run tests that it skips without it.
+    properties: &'a [String],
     file_hashes: RefCell<BTreeMap<String, String>>,
 }
 
 impl<'a> Fingerprinter<'a> {
-    pub fn new(model: &'a ProjectModel, index: &'a DependencyIndex, config: &'a ProjectConfig) -> Fingerprinter<'a> {
-        Fingerprinter { model, index, config, file_hashes: RefCell::new(BTreeMap::new()) }
+    pub fn new(model: &'a ProjectModel, index: &'a DependencyIndex, config: &'a ProjectConfig, properties: &'a [String]) -> Fingerprinter<'a> {
+        Fingerprinter { model, index, config, properties, file_hashes: RefCell::new(BTreeMap::new()) }
     }
 
     pub fn fingerprint(&self, test: &TestClass) -> String {
@@ -28,6 +30,7 @@ impl<'a> Fingerprinter<'a> {
         parts.extend(self.resource_parts(test, &reach));
         parts.extend(self.edge_parts(test));
         parts.extend(self.environment_parts(test));
+        parts.extend(self.property_parts());
         sha256_hex(parts.join("\n").as_bytes())
     }
 
@@ -45,15 +48,17 @@ impl<'a> Fingerprinter<'a> {
             }
         }
         if let Some(task) = self.task_of(test) {
+            // The folders as declared, read now: a file added to one since the model was read is an input too.
+            entries.extend(task.input_roots.iter().cloned());
             entries.extend(task.input_files.iter().cloned());
         }
-        let mut parts = Vec::new();
+        let mut parts = BTreeSet::new();
         for entry in entries {
             for file in files_of(&entry) {
-                parts.push(format!("file {} {}", relative_to(&self.model.root_dir, &file), self.hash(&file)));
+                parts.insert(format!("file {} {}", relative_to(&self.model.root_dir, &file), self.hash(&file)));
             }
         }
-        parts
+        parts.into_iter().collect()
     }
 
     /// The files a project listed in `testwise.toml` as affecting this test. They are links bytecode cannot show, so they must be in the fingerprint.
@@ -81,6 +86,12 @@ impl<'a> Fingerprinter<'a> {
         ];
         parts.extend(task.system_properties.iter().map(|(key, value)| format!("property {key}={}", self.normalize(value))));
         parts
+    }
+
+    fn property_parts(&self) -> Vec<String> {
+        let mut properties: Vec<&String> = self.properties.iter().collect();
+        properties.sort();
+        properties.into_iter().map(|property| format!("gradle-property {}", self.normalize(property))).collect()
     }
 
     fn task_of(&self, test: &TestClass) -> Option<&crate::model::TestTask> {

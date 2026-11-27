@@ -52,7 +52,7 @@ impl Fixture {
 
     /// Reads the model, compiles, and indexes the classes.
     pub fn build(&self) -> (ProjectModel, DependencyIndex) {
-        let gradle = testwise::gradle::Gradle::new(&self.root, &self.home);
+        let gradle = testwise::gradle::Gradle::new(&self.root, &self.home, &[]);
         let model = gradle.read_model().expect("the model");
         let outcome = gradle.compile().expect("gradle starts");
         assert!(outcome.succeeded, "the fixture did not compile:\n{}", outcome.output);

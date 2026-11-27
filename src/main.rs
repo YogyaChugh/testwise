@@ -18,6 +18,9 @@ struct Cli {
     /// Do the work in this process instead of the background daemon.
     #[arg(long, global = true)]
     no_daemon: bool,
+    /// Give Gradle a project property (-Pname or -Pname=value), as a test task may need to run its optional tests.
+    #[arg(short = 'P', long = "property", global = true, value_name = "NAME[=VALUE]")]
+    properties: Vec<String>,
 }
 
 #[derive(Subcommand)]
@@ -85,13 +88,13 @@ fn main() -> ExitCode {
             println!("{}", if client::stop(&home) { "stopped the daemon" } else { "no daemon was running" });
             return ExitCode::SUCCESS;
         }
-        Command::Test { paths, since, all } => request("test", paths.clone(), since.clone(), *all, None, None),
-        Command::Affected { paths, since, all } => request("affected", paths.clone(), since.clone(), *all, None, None),
-        Command::Why { test } => request("why", vec![test.clone()], None, false, None, None),
-        Command::Show { run, test } => request("show", vec![run.clone(), test.clone()], None, false, None, None),
-        Command::Log { run, test, lines, grep } => request("log", vec![run.clone(), test.clone()], None, false, lines.clone(), grep.clone()),
-        Command::Status => request("status", Vec::new(), None, false, None, None),
-        Command::Flaky => request("flaky", Vec::new(), None, false, None, None),
+        Command::Test { paths, since, all } => request("test", paths.clone(), since.clone(), *all, None, None, &cli.properties),
+        Command::Affected { paths, since, all } => request("affected", paths.clone(), since.clone(), *all, None, None, &cli.properties),
+        Command::Why { test } => request("why", vec![test.clone()], None, false, None, None, &cli.properties),
+        Command::Show { run, test } => request("show", vec![run.clone(), test.clone()], None, false, None, None, &cli.properties),
+        Command::Log { run, test, lines, grep } => request("log", vec![run.clone(), test.clone()], None, false, lines.clone(), grep.clone(), &cli.properties),
+        Command::Status => request("status", Vec::new(), None, false, None, None, &cli.properties),
+        Command::Flaky => request("flaky", Vec::new(), None, false, None, None, &cli.properties),
     };
     let answer = if cli.no_daemon {
         Ok(engine::Engine::new(home, Arc::new(queue::DirectScheduler)).handle(&request))
@@ -118,7 +121,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn request(command: &str, args: Vec<String>, since: Option<String>, all: bool, lines: Option<String>, grep: Option<String>) -> Request {
+fn request(command: &str, args: Vec<String>, since: Option<String>, all: bool, lines: Option<String>, grep: Option<String>, properties: &[String]) -> Request {
     let cwd = util::slashed(&std::env::current_dir().unwrap_or_default());
-    Request { command: command.to_string(), cwd, args, since, all, lines, grep }
+    Request { command: command.to_string(), cwd, args, since, all, lines, grep, properties: properties.to_vec() }
 }
