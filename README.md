@@ -1,0 +1,122 @@
+# testwise
+
+testwise runs only the tests your changes can affect, and tells you the result in a few lines. It remembers results, so the same code is never tested twice on one machine.
+
+It is made for people who want a fast answer after an edit, and for coding agents that run tests many times an hour, read every line of the output, and often work in several copies of the same project at once.
+
+## Thirty seconds
+
+You change three files in a Gradle project and type `testwise test`:
+
+```
+$ testwise test
+3 changed files -> 4 of 41 test classes picked (37 skipped as unaffected, 1 served from the store)
+ran 3 test classes in 18 s: 11 passed, 1 failed, 1 flaky
+
+FAILED  OrderTotalTest > appliesDiscountOnce   expected: <90> but was: <81>   (run r17, t3)
+FLAKY   CacheTest > evictsOldest   passed on retry   (run r17, t9)
+
+more: testwise show r17 t3 | testwise why t3 | testwise log r17 t3
+```
+
+The first answer is always short. If you want the stack trace, the output of one test, or the reason a test was picked, you ask for it by the id in the answer (`t3`). Nothing is run again to answer.
+
+## Install and run
+
+testwise is one program. You need a recent Rust toolchain to build it, and Java and Gradle for the projects you test (testwise uses your project's own `gradlew`).
+
+```
+cargo build --release
+```
+
+The program is `target/release/testwise` (`testwise.exe` on Windows). Put it on your path, go into a Gradle project, and run `testwise test`.
+
+The first run in a folder runs every test, because testwise has nothing to compare with yet. After that it compares your files with the state of the last run and picks from there.
+
+On first use testwise starts a small background process (the daemon). It keeps the queue and the result store for the whole machine, uses under 10 MB of memory while idle (7 MB measured), and stops by itself after thirty minutes without a request. `testwise stop` stops it now. `--no-daemon` does the work in the program you typed instead.
+
+## How it picks tests
+
+testwise reads the compiled classes of your build. For every test class it works out which project classes the test can reach: classes it names in its code, signatures and annotations, and the classes those use, followed across modules. When a source file changes, testwise finds the classes compiled from it and picks the tests that reach any of them.
+
+| What changed | What runs |
+|---|---|
+| A source file of a main source set | Tests that reach a class compiled from it |
+| A test source file | That test, and the tests that use it as a helper |
+| A resource file | All tests of that module and of the modules above it |
+| A file a test task declares as an input | All tests of that task |
+| A build file, `gradle.properties`, a version catalog, the wrapper | Everything |
+| Any other file inside a module | All tests of that module |
+| A file outside every module | Everything |
+
+Some things do not show in compiled classes, so testwise widens the pick instead of guessing:
+
+- **Constants.** Java copies a `static final` number or string, and Kotlin copies a `const val`, into the code that uses it. A class that declares one is marked, and a change to it runs every test of the modules above.
+- **Inline functions.** Kotlin copies an `inline fun` into its callers. A source file that declares one is treated like a constant. testwise finds them by scanning the source, and it errs towards finding too many.
+- **A source file with no known class.** A new file, or a file that did not compile, runs all tests of its module and the modules above it.
+- **A test with no stored passing result** always runs. A red run followed by no edit is still red.
+
+A class name written as text, such as `Class.forName("app.Plugin")`, is read as a reference. What testwise cannot see is a name built at run time, a `ServiceLoader` entry, and a resource read by a path made at run time. For those you have three tools. The resource and task-input rules above cover files. You can list a link yourself in `testwise.toml`:
+
+```toml
+[edges]
+"src/main/kotlin/app/Plugin.kt" = ["PluginTest"]
+
+[full-run]
+every = 20
+```
+
+And `testwise test --all` runs every test. With `every = 20` testwise does that by itself on every 20th run, and if a test fails in a full run that the changes since the last run did not pick, it says so loudly (`SELECTION MISS`). That is a bug in selection, and you should hear about it.
+
+## How results are remembered
+
+Every test class gets a fingerprint: a hash of its own class, every class it reaches, the resource files of the modules it reaches, the inputs its test task declares, the JDK, the JVM arguments and the test framework version. No path from your machine goes into it.
+
+A pass is stored under its fingerprint in `~/.testwise/store/`, which every checkout on the machine shares. Ask again with the same code from any folder and the answer comes from the store. Failures are stored too, but a stored failure is never trusted: it runs again. A failed test is retried once; if it passes the second time, it is reported as flaky, not as passed, and remembered (`testwise flaky`).
+
+## Many requests on one machine
+
+All requests go through one queue. A request waits until free memory is above 3 GB and fewer than one run per 4 GB of memory is going. If another request is already running the same test, yours waits for that run instead of starting a second. A newer request from the same folder replaces an older one that has not started. If nothing is running and memory is still short after a minute, the next request starts anyway, since waiting longer would free nothing. Put these in `~/.testwise/config.toml`:
+
+```toml
+idle_minutes = 30
+max_runs = 2
+min_free_mb = 3072
+starve_after_seconds = 60
+```
+
+## Commands
+
+| Command | Gives |
+|---|---|
+| `testwise test [paths...] [--since <git ref>] [--all]` | The summary above. By default the changes are your files against the last run |
+| `testwise affected [paths...]` | What would run, and nothing is run |
+| `testwise why <test>` | The changed file and the chain of classes that made this test run |
+| `testwise show <run> <test>` | The message and the stack, without framework frames, and the first lines of output |
+| `testwise log <run> <test> [--lines 40-80] [--grep text]` | A slice of the test's output |
+| `testwise status` | Queue, running jobs, free memory, size of the store |
+| `testwise flaky` | Tests seen flaky, and how often |
+| `testwise stop` | Stops the daemon |
+
+Every command takes `--json`. The exit code is 0 when all is well and 1 when a test failed, the project did not compile, or the command could not run.
+
+## FAQ
+
+**Can it give a wrong green?**
+It is built so that it should not: when it is not sure a test is unaffected, it runs it. The honest limit is a link that no compiled class shows (see above). That is why `--all` and the scheduled full run exist.
+
+**Does anything leave my machine?**
+No. There is no telemetry, no account and no cloud. The daemon listens on the local address only, and a random token in `~/.testwise/daemon.json` protects it. The only network traffic is what Gradle itself does to download your dependencies.
+
+**Does it change my build?**
+No. It passes Gradle a small init script on the command line. The script reads the project's structure and sets one report option (output per test case, so `log` can work). Nothing is written to your build files.
+
+**Which projects work?**
+Gradle projects on the JVM, Kotlin and Java, with JUnit 4 or JUnit 5. The Gradle part is an adapter, so other build tools can come later.
+
+**Where is everything it stores?**
+In `~/.testwise` (or the folder named by `TESTWISE_HOME`). Delete the folder to forget everything.
+
+## License
+
+Apache License 2.0. See `LICENSE`.
