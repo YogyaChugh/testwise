@@ -1,0 +1,11 @@
+target/
+.gradle/
+build/
+.kotlin/
+.idea/
+*.iml
+out/
+local.properties
+
+# Working notes, not part of the project
+docs/notes/
