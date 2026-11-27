@@ -1,0 +1,193 @@
+//! The commands, driven through the real `testwise` program on copies of the sample project.
+
+mod common;
+
+use common::Fixture;
+use std::process::Command;
+
+fn count_after(text: &str, marker: &str) -> usize {
+    let start = text.find(marker).unwrap_or_else(|| panic!("'{marker}' not in:\n{text}")) + marker.len();
+    text[start..].trim_start().split_whitespace().next().unwrap().parse().unwrap_or_else(|_| panic!("no number after '{marker}' in:\n{text}"))
+}
+
+#[test]
+fn a_second_copy_of_the_same_code_is_answered_from_the_store() {
+    let first = Fixture::new();
+    let (text, code) = first.testwise(&["test", "--no-daemon"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("first run in this folder -> 7 of 7 test classes picked (0 skipped as unaffected, 0 served from the store)"), "{text}");
+    assert!(text.contains("10 passed, 0 failed, 0 flaky"), "{text}");
+
+    let second = first.second_copy();
+    let (text, code) = second.testwise(&["test", "--no-daemon"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("7 served from the store"), "{text}");
+    assert!(text.contains("ran 0 test classes"), "{text}");
+    assert!(text.contains("10 passed"), "{text}");
+}
+
+#[test]
+fn a_broken_change_fails_and_stays_failed_until_fixed() {
+    let fixture = Fixture::new();
+    let (_, code) = fixture.testwise(&["test", "--no-daemon"]);
+    assert_eq!(code, 0);
+
+    let pricing = "core/src/main/kotlin/sample/core/Pricing.kt";
+    let original = fixture.read(pricing);
+    fixture.write(pricing, &original.replace("cents * quantity", "cents * quantity * 2"));
+    let (text, code) = fixture.testwise(&["test", "--no-daemon"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.starts_with("1 changed file -> 2 of 7 test classes picked (5 skipped as unaffected"), "{text}");
+    assert!(text.contains("FAILED  PricingTest > totalMultipliesByQuantity()"), "{text}");
+    assert!(text.contains("expected: <900> but was: <1800>"), "{text}");
+    assert!(text.contains("more: testwise show "), "{text}");
+    let run = text.split("(run ").nth(1).unwrap().split(',').next().unwrap().to_string();
+    assert!(text.lines().count() <= 15, "the first answer stays short:\n{text}");
+
+    let (why, code) = fixture.testwise(&["why", "PricingTest", "--no-daemon"]);
+    assert_eq!(code, 0, "{why}");
+    assert!(why.contains("Pricing.kt is reached: sample.core.PricingTest -> sample.core.Pricing"), "{why}");
+
+    // Nothing changed since the failed run. It must not turn green.
+    let (again, code) = fixture.testwise(&["test", "--no-daemon"]);
+    assert_eq!(code, 1, "a red run followed by no edit must stay red:\n{again}");
+    assert!(again.contains("FAILED  PricingTest"), "{again}");
+
+    // Drill down without running anything.
+    let (shown, code) = fixture.testwise(&["show", &run, "t1", "--no-daemon"]);
+    assert_eq!(code, 0, "{shown}");
+    assert!(shown.contains("CartTest"), "{shown}");
+    let (log, code) = fixture.testwise(&["log", &run, "t1", "--grep", "nothing-matches-this", "--no-daemon"]);
+    assert_eq!((log.as_str(), code), ("no output\n", 0));
+
+    fixture.write(pricing, &original);
+    let (fixed, code) = fixture.testwise(&["test", "--no-daemon"]);
+    assert_eq!(code, 0, "{fixed}");
+    assert!(fixed.contains("0 failed"), "{fixed}");
+}
+
+#[test]
+fn affected_shows_the_picks_and_runs_nothing() {
+    let fixture = Fixture::new();
+    fixture.testwise(&["test", "--no-daemon"]);
+    fixture.write("app/src/main/kotlin/sample/app/Banner.kt", &format!("{}\n// a comment\n", fixture.read("app/src/main/kotlin/sample/app/Banner.kt")));
+    let (text, code) = fixture.testwise(&["affected", "--no-daemon"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("1 of 7 test classes would be picked"), "{text}");
+    assert!(text.contains("BannerTest"), "{text}");
+    assert!(text.contains("Banner.kt is reached: sample.app.BannerTest -> sample.app.Banner"), "{text}");
+    let (json, _) = fixture.testwise(&["affected", "--no-daemon", "--json"]);
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["picked"][0]["test"], "sample.app.BannerTest");
+}
+
+#[test]
+fn explicit_paths_and_git_refs_name_the_changes() {
+    let fixture = Fixture::new();
+    fixture.testwise(&["test", "--no-daemon"]);
+    let (text, _) = fixture.testwise(&["affected", "--no-daemon", "app/src/main/kotlin/sample/app/Banner.kt"]);
+    assert!(text.contains("1 of 7 test classes would be picked") || text.contains("1 of 7"), "{text}");
+
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "core.autocrlf=false"])
+            .args(args)
+            .current_dir(&fixture.root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    };
+    fixture.write(".gitignore", "build/\n.gradle/\n.kotlin/\n");
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "start"]);
+    fixture.write("base/src/main/java/sample/base/Strings.java", &format!("{}\n// changed\n", fixture.read("base/src/main/java/sample/base/Strings.java")));
+    let (text, code) = fixture.testwise(&["affected", "--no-daemon", "--since", "HEAD"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("1 changed file -> 1 of 7 test classes would be picked"), "{text}");
+    assert!(text.contains("StringsTest"), "{text}");
+}
+
+#[test]
+fn a_project_that_does_not_compile_is_never_reported_as_passing() {
+    let fixture = Fixture::new();
+    fixture.testwise(&["test", "--no-daemon"]);
+    fixture.write("app/src/main/kotlin/sample/app/Banner.kt", "package sample.app\n\nobject Banner { fun text(): String = 42 }\n");
+    let (text, code) = fixture.testwise(&["test", "--no-daemon"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.starts_with("The project does not compile, so no tests ran."), "{text}");
+    assert!(text.contains("Banner.kt"), "{text}");
+    assert!(!text.contains("ran ") && !text.contains("0 failed"), "{text}");
+}
+
+#[test]
+fn a_test_that_passes_only_on_retry_is_flaky_not_passed() {
+    let fixture = Fixture::new();
+    let marker = std::env::temp_dir().join(format!("testwise-flaky-marker-{}", std::process::id()));
+    let _ = std::fs::remove_file(&marker);
+    let marker_text = marker.to_string_lossy().replace('\\', "/");
+    fixture.write(
+        "app/src/test/kotlin/sample/app/FlakyTest.kt",
+        &format!(
+            "package sample.app\n\nimport org.junit.jupiter.api.Test\n\nclass FlakyTest {{\n    @Test\n    fun failsOnlyTheFirstTime() {{\n        val marker = java.io.File(\"{marker_text}\")\n        if (!marker.exists()) {{\n            marker.createNewFile()\n            error(\"first attempt\")\n        }}\n    }}\n}}\n"
+        ),
+    );
+    let (text, code) = fixture.testwise(&["test", "--no-daemon"]);
+    let _ = std::fs::remove_file(&marker);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("0 failed, 1 flaky"), "{text}");
+    assert!(text.contains("FLAKY   FlakyTest > failsOnlyTheFirstTime()   passed on retry"), "{text}");
+    let (flaky, _) = fixture.testwise(&["flaky", "--no-daemon"]);
+    assert!(flaky.contains("FlakyTest > failsOnlyTheFirstTime()   1x"), "{flaky}");
+}
+
+#[test]
+fn the_full_run_catches_a_test_that_selection_cannot_see() {
+    let fixture = Fixture::new();
+    // The class name is built at run time, so no class file mentions Plugin and selection cannot link the two.
+    let reflective = "core/src/test/kotlin/sample/core/ReflectiveTest.kt";
+    let hidden = fixture.read(reflective).replace("Class.forName(\"sample.core.Plugin\")", "Class.forName(listOf(\"sample.core\", \"Plugin\").joinToString(\".\"))");
+    assert_ne!(hidden, fixture.read(reflective));
+    fixture.write(reflective, &hidden);
+    let (text, code) = fixture.testwise(&["test", "--no-daemon"]);
+    assert_eq!(code, 0, "{text}");
+
+    fixture.write("core/src/main/kotlin/sample/core/Plugin.kt", &fixture.read("core/src/main/kotlin/sample/core/Plugin.kt").replace("\"standard\"", "\"custom\""));
+    let (text, code) = fixture.testwise(&["test", "--no-daemon"]);
+    assert_eq!(code, 0, "selection cannot see the link, so the ordinary run skips the test (this is the known limit):\n{text}");
+    assert!(text.contains("6 skipped as unaffected") || text.contains("skipped as unaffected"), "{text}");
+
+    let (text, code) = fixture.testwise(&["test", "--all", "--no-daemon"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("SELECTION MISS  sample.core.ReflectiveTest"), "{text}");
+    assert!(count_after(&text, "ran ") >= 7, "{text}");
+}
+
+#[test]
+fn a_toml_edge_makes_the_hidden_link_visible() {
+    let fixture = Fixture::new();
+    let reflective = "core/src/test/kotlin/sample/core/ReflectiveTest.kt";
+    fixture.write(reflective, &fixture.read(reflective).replace("Class.forName(\"sample.core.Plugin\")", "Class.forName(listOf(\"sample.core\", \"Plugin\").joinToString(\".\"))"));
+    fixture.write("testwise.toml", "[edges]\n\"core/src/main/kotlin/sample/core/Plugin.kt\" = [\"ReflectiveTest\"]\n");
+    fixture.testwise(&["test", "--no-daemon"]);
+    fixture.write("core/src/main/kotlin/sample/core/Plugin.kt", &fixture.read("core/src/main/kotlin/sample/core/Plugin.kt").replace("\"standard\"", "\"custom\""));
+    let (text, code) = fixture.testwise(&["test", "--no-daemon"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(text.contains("FAILED  ReflectiveTest"), "{text}");
+}
+
+#[test]
+fn a_folder_without_a_gradle_project_gets_a_plain_message() {
+    let folder = std::env::temp_dir().join(format!("testwise-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_testwise"))
+        .args(["test", "--no-daemon"])
+        .current_dir(&folder)
+        .env("TESTWISE_HOME", folder.join("home"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let _ = std::fs::remove_dir_all(&folder);
+    assert!(text.starts_with("No Gradle project found"), "{text}");
+    assert_eq!(output.status.code(), Some(1));
+}
