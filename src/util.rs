@@ -6,10 +6,61 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The absolute form of `path` with forward slashes, on every system. It does not touch the disk.
+/// The one form every path testwise compares is brought to: absolute, forward slashes, and the folders as the disk spells them.
+/// That settles links and, on Windows, the short 8.3 names (`RUNNER~1`) that a temporary folder can be given while Gradle
+/// reports the long ones. The part of the path that does not exist (a deleted file) is kept as written below the folder that does.
 pub fn slashed(path: &Path) -> String {
+    canonical_with(path, &mut |folder| fs::canonicalize(folder).ok())
+}
+
+/// `slashed` for many paths: a folder asked for twice is resolved once.
+#[derive(Default)]
+pub struct Canonicalizer {
+    folders: std::collections::HashMap<PathBuf, Option<PathBuf>>,
+}
+
+impl Canonicalizer {
+    pub fn slashed(&mut self, path: &Path) -> String {
+        let folders = &mut self.folders;
+        canonical_with(path, &mut |folder| folders.entry(folder.to_path_buf()).or_insert_with(|| fs::canonicalize(folder).ok()).clone())
+    }
+}
+
+/// The absolute form of `path` with forward slashes, without asking the disk. For the files of a walk, which lie below a folder
+/// that is already in the canonical form.
+pub fn lexical(path: &Path) -> String {
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     normalize(&absolute.to_string_lossy())
+}
+
+/// Resolves the nearest folder at or above `path` that exists with `resolve`, and puts the rest back. A file that is a link
+/// stays where it lies: only its folder is resolved.
+fn canonical_with(path: &Path, resolve: &mut dyn FnMut(&Path) -> Option<PathBuf>) -> String {
+    let written = PathBuf::from(lexical(path));
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut head = written.as_path();
+    while !head.is_dir() {
+        match (head.parent(), head.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                head = parent;
+            }
+            _ => return lexical(path),
+        }
+    }
+    let Some(resolved) = resolve(head) else { return lexical(path) };
+    let mut text = normalize(&resolved.to_string_lossy());
+    // A network share resolves to `\\?\UNC\server\share`, which `normalize` cannot write as a plain path; keep what was given.
+    if text.starts_with("UNC/") {
+        return lexical(path);
+    }
+    for name in rest.iter().rev() {
+        if !text.ends_with('/') {
+            text.push('/');
+        }
+        text.push_str(&name.to_string_lossy());
+    }
+    text
 }
 
 /// Forward slashes, no trailing slash (except for a bare root), no `.` or empty parts, `..` resolved.
@@ -86,10 +137,12 @@ fn walk(dir: &Path, found: &mut Vec<String>, skip_ignored: bool) {
         if path.is_dir() {
             let name = entry.file_name().to_string_lossy().to_string();
             if !(skip_ignored && IGNORED_FOLDERS.contains(&name.as_str())) {
-                walk(&path, found, skip_ignored);
+                // The model names a linked folder by where the link leads, so its files are listed by that name too.
+                let linked = entry.file_type().is_ok_and(|kind| kind.is_symlink());
+                walk(&if linked { PathBuf::from(slashed(&path)) } else { path }, found, skip_ignored);
             }
         } else {
-            found.push(slashed(&path));
+            found.push(lexical(&path));
         }
     }
 }

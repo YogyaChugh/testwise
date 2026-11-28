@@ -54,7 +54,7 @@ impl Gradle {
         let text = std::fs::read_to_string(&target);
         let _ = std::fs::remove_file(&target);
         match text {
-            Ok(text) if outcome.succeeded => serde_json::from_str(&text).map_err(|e| format!("Gradle described the project in a form testwise cannot read: {e}")),
+            Ok(text) if outcome.succeeded => serde_json::from_str::<ProjectModel>(&text).map(ProjectModel::canonical).map_err(|e| format!("Gradle described the project in a form testwise cannot read: {e}")),
             _ => Err(format!("Gradle could not describe the project:\n{}", tail(&outcome.output, 15))),
         }
     }

@@ -102,7 +102,31 @@ fn fresh_folder(prefix: &str) -> PathBuf {
     let folder = std::env::temp_dir().join(format!("{prefix}-{}-{number}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
     // On macOS the temporary folder is a link; Gradle reports the real path, so use the real path here too.
-    if cfg!(windows) { folder } else { folder.canonicalize().unwrap() }
+    // On Windows the folder is handed over by its short 8.3 name, as the temporary folder of a GitHub runner is
+    // (`C:/Users/RUNNER~1/...`), which Gradle spells in full.
+    if cfg!(windows) { short_form(&folder) } else { folder.canonicalize().unwrap() }
+}
+
+/// The short 8.3 form of an existing path, or the path itself where the disk keeps no short names (and on other systems).
+#[cfg(windows)]
+pub fn short_form(path: &Path) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    extern "system" {
+        fn GetShortPathNameW(long: *const u16, short: *mut u16, length: u32) -> u32;
+    }
+    let long: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut short = vec![0u16; 4096];
+    // SAFETY: `long` is NUL-terminated and `short` holds the 4096 units that are announced.
+    let written = unsafe { GetShortPathNameW(long.as_ptr(), short.as_mut_ptr(), short.len() as u32) } as usize;
+    if written == 0 || written > short.len() {
+        return path.to_path_buf();
+    }
+    PathBuf::from(std::ffi::OsString::from_wide(&short[..written]))
+}
+
+#[cfg(not(windows))]
+pub fn short_form(path: &Path) -> PathBuf {
+    path.to_path_buf()
 }
 
 /// Copies a folder, leaving out build output, so a copy starts clean.

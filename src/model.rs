@@ -1,9 +1,10 @@
 //! What testwise knows about a Gradle build: its modules, their source sets and their test tasks.
 //! The init script writes this as JSON; the field names match it.
 
-use crate::util::is_inside;
+use crate::util::{is_inside, Canonicalizer};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -57,6 +58,35 @@ impl TestTask {
 }
 
 impl ProjectModel {
+    /// The model with every folder and file path in the one form `util::slashed` gives. Gradle writes a path the way the build
+    /// was started (a short 8.3 name stays short, a link stays a link), and the changed files testwise compares it with are
+    /// brought to the disk's own spelling.
+    pub fn canonical(mut self) -> ProjectModel {
+        let mut canon = Canonicalizer::default();
+        let mut each = |paths: &mut [String]| {
+            // An empty path means "none"; it must not become the current folder.
+            for path in paths.iter_mut().filter(|path| !path.is_empty()) {
+                *path = canon.slashed(Path::new(path.as_str()));
+            }
+        };
+        each(std::slice::from_mut(&mut self.root_dir));
+        for module in &mut self.modules {
+            each(std::slice::from_mut(&mut module.dir));
+            for set in &mut module.source_sets {
+                each(&mut set.source_dirs);
+                each(&mut set.resource_dirs);
+                each(&mut set.classes_dirs);
+            }
+            for task in &mut module.test_tasks {
+                each(&mut task.test_classes_dirs);
+                each(&mut task.input_files);
+                each(&mut task.input_roots);
+                each(std::slice::from_mut(&mut task.results_dir));
+            }
+        }
+        self
+    }
+
     pub fn module(&self, path: &str) -> Option<&Module> {
         self.modules.iter().find(|module| module.path == path)
     }
