@@ -15,9 +15,11 @@ jobs:
   create-release:
     runs-on: ubuntu-latest
     steps:
-      - name: Create the release
+      # The repository has immutable releases: a published release takes no more files, so the release starts as a
+      # draft, the builds attach their files to it, and it is published only when every file is there.
+      - name: Create the release as a draft
         shell: bash
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --draft --verify-tag
 
   build:
     needs: create-release
@@ -58,6 +60,15 @@ jobs:
             tar -czf "$name.${{ matrix.ext }}" "$name"
           fi
           echo "file=$name.${{ matrix.ext }}" >> "$GITHUB_OUTPUT"
-      - name: Upload to the release
+      - name: Upload to the draft release
         shell: bash
         run: gh release upload "$GITHUB_REF_NAME" "${{ steps.package.outputs.file }}" --repo "$GITHUB_REPOSITORY"
+
+  publish:
+    # Only when every build attached its file; a failed build leaves a draft, which can still be fixed.
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish the release
+        shell: bash
+        run: gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false
