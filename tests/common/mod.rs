@@ -23,9 +23,14 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new() -> Fixture {
+        Fixture::of("sample")
+    }
+
+    /// A copy of the named project under tests/fixtures.
+    pub fn of(name: &str) -> Fixture {
         let base = fresh_folder("testwise-fixture");
-        let root = base.join("sample");
-        copy_tree(&fixture_source(), &root);
+        let root = base.join(name);
+        copy_tree(&fixture_source(name), &root);
         let home = Home { dir: base.join("home") };
         Fixture { root, home, base }
     }
@@ -34,7 +39,7 @@ impl Fixture {
     pub fn second_copy(&self) -> Fixture {
         let base = fresh_folder("testwise-fixture");
         let root = base.join("sample");
-        copy_tree(&fixture_source(), &root);
+        copy_tree(&fixture_source("sample"), &root);
         Fixture { root, home: self.home.clone(), base }
     }
 
@@ -88,8 +93,8 @@ impl Drop for Fixture {
     }
 }
 
-fn fixture_source() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample")
+fn fixture_source(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
 }
 
 fn fresh_folder(prefix: &str) -> PathBuf {

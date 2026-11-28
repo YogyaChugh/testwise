@@ -59,10 +59,10 @@ impl Gradle {
         }
     }
 
-    /// Compiles every main and test class of every module.
+    /// Compiles every main and test class of every module, and the classes of any other source set a test task runs.
     pub fn compile(&self) -> Result<Outcome, String> {
         self.write_init_script()?;
-        self.run(&["-I".to_string(), slashed(&self.init_script), "testClasses".to_string(), "--continue".to_string()])
+        self.run(&["-I".to_string(), slashed(&self.init_script), "testClasses".to_string(), "testwiseClasses".to_string(), "--continue".to_string()])
     }
 
     /// Runs the given test classes, each task forced to run again. A failing test is not an error here;

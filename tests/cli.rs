@@ -223,3 +223,14 @@ fn a_run_of_every_class_does_not_put_them_on_the_command_line() {
     .unwrap();
     assert_eq!(selection.lines().count(), 7, "the classes went to Gradle in a file:\n{selection}");
 }
+
+#[test]
+fn a_test_task_with_a_source_set_of_its_own_is_compiled_and_found_on_the_first_run() {
+    // Gradle's testClasses builds only the source set named test; the classes of another test task would be missing from the
+    // first answer, so none of them would be picked or run.
+    let fixture = Fixture::of("extra-set");
+    let (text, code) = fixture.testwise(&["affected", "--no-daemon"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("2 of 2 test classes would be picked"), "{text}");
+    assert!(text.contains("GreeterSlowTest"), "{text}");
+}

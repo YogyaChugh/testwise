@@ -15,4 +15,6 @@ tasks.test {
     systemProperty("fixture.optional", providers.gradleProperty("optional").isPresent.toString())
     // A folder of another module that these tests read.
     inputs.dir(file("../core/data"))
+    // A path of this checkout, written as Gradle writes it (with backslashes on Windows): it must not tell two copies apart.
+    systemProperty("fixture.root", rootDir.absolutePath)
 }

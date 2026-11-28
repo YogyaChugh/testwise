@@ -99,12 +99,18 @@ impl<'a> Fingerprinter<'a> {
     }
 
     fn normalize(&self, text: &str) -> String {
-        text.replace(&self.model.root_dir, "<root>")
+        without_root(text, &self.model.root_dir)
     }
 
     fn hash(&self, file: &str) -> String {
         self.file_hashes.borrow_mut().entry(file.to_string()).or_insert_with(|| sha256_file(Path::new(file))).clone()
     }
+}
+
+/// The text with the project folder replaced by `<root>`, whether it is written with slashes or, as Gradle's `absolutePath` does on
+/// Windows, with backslashes. A path left in would make the same code in two folders fingerprint differently.
+fn without_root(text: &str, root_dir: &str) -> String {
+    text.replace(root_dir, "<root>").replace(&root_dir.replace('/', "\\"), "<root>")
 }
 
 fn files_of(entry: &str) -> Vec<String> {
@@ -115,5 +121,20 @@ fn files_of(entry: &str) -> Vec<String> {
         vec![entry.to_string()]
     } else {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_project_folder_is_left_out_in_both_spellings_and_a_longer_name_is_not_cut() {
+        let root = "C:/work/copy-a";
+        assert_eq!(without_root("C:/work/copy-a/data", root), "<root>/data");
+        assert_eq!(without_root(r"C:\work\copy-a\data", root), r"<root>\data");
+        assert_eq!(without_root(r"-Dkey=C:\work\copy-a", root), "-Dkey=<root>");
+        assert_eq!(without_root(r"C:\work\other\data", root), r"C:\work\other\data");
+        assert_eq!(without_root("", root), "");
     }
 }
