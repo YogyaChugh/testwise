@@ -100,6 +100,20 @@ impl ProjectModel {
         self.modules.iter().filter(|module| is_inside(&module.dir, path)).max_by_key(|module| module.dir.len())
     }
 
+    /// The module itself and every module it depends on, directly or through others.
+    pub fn dependencies_of(&self, module_path: &str) -> BTreeSet<String> {
+        let mut result: BTreeSet<String> = BTreeSet::from([module_path.to_string()]);
+        let mut queue = vec![module_path.to_string()];
+        while let Some(current) = queue.pop() {
+            for dep in self.module(&current).map(|m| m.project_deps.clone()).unwrap_or_default() {
+                if result.insert(dep.clone()) {
+                    queue.push(dep);
+                }
+            }
+        }
+        result
+    }
+
     /// The module itself and every module that depends on it, directly or through others.
     pub fn dependents_of(&self, module_path: &str) -> BTreeSet<String> {
         let mut result: BTreeSet<String> = BTreeSet::from([module_path.to_string()]);
@@ -148,6 +162,12 @@ mod tests {
         let all = model().dependents_of(":base");
         assert_eq!(all.into_iter().collect::<Vec<_>>(), vec![":app", ":base", ":core"]);
         assert_eq!(model().dependents_of(":app").len(), 1);
+    }
+
+    #[test]
+    fn dependencies_follow_the_chain_down_and_include_the_module() {
+        assert_eq!(model().dependencies_of(":app").into_iter().collect::<Vec<_>>(), vec![":app", ":base", ":core"]);
+        assert_eq!(model().dependencies_of(":base").into_iter().collect::<Vec<_>>(), vec![":base"]);
     }
 
     #[test]

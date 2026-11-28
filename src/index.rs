@@ -36,8 +36,14 @@ pub struct TestClass {
     pub task: String,
 }
 
+/// The version of what is read from a class file. A cached entry of another version is read again, so a class file
+/// that has not changed since an older testwise read it still gets every fact this version looks for.
+const CLASS_INFO_VERSION: u32 = 2;
+
 #[derive(Serialize, Deserialize)]
 struct CachedClass {
+    #[serde(default)]
+    version: u32,
     size: u64,
     modified: (u64, u32),
     info: ClassInfo,
@@ -113,6 +119,19 @@ impl DependencyIndex {
         parent
     }
 
+    /// How far a test can reach through reflection or dynamic loading, if any class it reaches loads classes that way.
+    /// Such a test may use any class of its own module and any main class of the modules it depends on.
+    pub fn dynamic_scope(&self, model: &ProjectModel, test: &TestClass, reach: &BTreeMap<String, Option<String>>) -> Option<DynamicScope> {
+        let (class, indexed) = reach.keys().filter_map(|name| self.classes.get(name).map(|c| (name, c))).find(|(_, c)| !c.info.dynamic_loading.is_empty())?;
+        let modules = model.dependencies_of(&test.module);
+        let test_sets: BTreeSet<(String, String)> = model
+            .modules
+            .iter()
+            .flat_map(|m| m.source_sets.iter().filter(|s| m.is_test_set(s)).map(move |s| (m.path.clone(), s.name.clone())))
+            .collect();
+        Some(DynamicScope { user: class.replace('/', "."), calls: indexed.info.dynamic_loading.clone(), own_module: test.module.clone(), modules, test_sets })
+    }
+
     /// The chain from the start of `reach` to `target`, both included, or empty if `target` was not reached.
     pub fn chain(reach: &BTreeMap<String, Option<String>>, target: &str) -> Vec<String> {
         let mut chain = Vec::new();
@@ -137,15 +156,40 @@ impl DependencyIndex {
     }
 }
 
+/// What a test that uses reflection or dynamic loading may reach: every class of its own module, and every main class of
+/// the modules it depends on (their test classes are not on its classpath).
+#[derive(Clone, Debug)]
+pub struct DynamicScope {
+    /// The first class the test reaches that loads classes dynamically, with dots.
+    pub user: String,
+    /// What that class calls: `Class.forName`, `ServiceLoader`, ...
+    pub calls: Vec<String>,
+    own_module: String,
+    /// The test's module and every module it depends on, directly or through others.
+    pub modules: BTreeSet<String>,
+    test_sets: BTreeSet<(String, String)>,
+}
+
+impl DynamicScope {
+    pub fn covers(&self, class: &IndexedClass) -> bool {
+        class.module == self.own_module || (self.modules.contains(&class.module) && !self.test_sets.contains(&(class.module.clone(), class.source_set.clone())))
+    }
+
+    /// The sentence for `why`.
+    pub fn describe(&self) -> String {
+        format!("uses reflection ({} in {}), so it runs for any change in {}", self.calls.join(", "), self.user, self.modules.iter().cloned().collect::<Vec<_>>().join(", "))
+    }
+}
+
 fn read_class(file: &str, cache: &BTreeMap<String, CachedClass>) -> Option<CachedClass> {
     let metadata = fs::metadata(file).ok()?;
     let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
     let stamp = (modified.as_secs(), modified.subsec_nanos());
-    if let Some(cached) = cache.get(file).filter(|c| c.size == metadata.len() && c.modified == stamp) {
-        return Some(CachedClass { size: cached.size, modified: cached.modified, info: cached.info.clone() });
+    if let Some(cached) = cache.get(file).filter(|c| c.version == CLASS_INFO_VERSION && c.size == metadata.len() && c.modified == stamp) {
+        return Some(CachedClass { version: CLASS_INFO_VERSION, size: cached.size, modified: cached.modified, info: cached.info.clone() });
     }
     let info = classfile::parse(&fs::read(file).ok()?).ok()?;
-    Some(CachedClass { size: metadata.len(), modified: stamp, info })
+    Some(CachedClass { version: CLASS_INFO_VERSION, size: metadata.len(), modified: stamp, info })
 }
 
 type SourceMaps = (BTreeMap<String, BTreeSet<String>>, BTreeSet<String>, BTreeMap<String, BTreeSet<String>>);
@@ -254,6 +298,7 @@ mod tests {
             has_test_methods,
             declares_constant: false,
             inline_calls: Vec::new(),
+            dynamic_loading: Vec::new(),
         };
         (name.to_string(), IndexedClass { info, module: ":m".into(), source_set: "test".into(), class_file: format!("/b/{name}.class") })
     }

@@ -38,7 +38,13 @@ impl<'a> Fingerprinter<'a> {
     }
 
     pub fn fingerprint(&self, test: &TestClass) -> String {
-        let reach: Vec<String> = self.index.reach(&test.name.replace('.', "/")).into_keys().collect();
+        let reached = self.index.reach(&test.name.replace('.', "/"));
+        let mut reach: BTreeSet<String> = reached.keys().cloned().collect();
+        // A test that uses reflection may use any class of its scope, so every one of them is part of what it touches.
+        if let Some(scope) = self.index.dynamic_scope(self.model, test, &reached) {
+            reach.extend(self.index.classes.iter().filter(|(_, class)| scope.covers(class)).map(|(name, _)| name.clone()));
+        }
+        let reach: Vec<String> = reach.into_iter().collect();
         let mut parts = vec!["testwise-fingerprint-2".to_string()];
         parts.extend(reach.iter().map(|name| format!("class {name} {}", self.index.classes[name].info.hash)));
         parts.extend(self.resource_parts(test, &reach));

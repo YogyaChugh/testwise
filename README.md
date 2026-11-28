@@ -85,10 +85,11 @@ Some things do not show in compiled classes, so testwise widens the pick instead
 - **Inline functions.** Kotlin copies an `inline fun` into its callers. A source file that declares one is treated like a constant. testwise finds them by scanning the source, and it errs towards finding too many.
 - **A source file that is compiled in more than one module**, or that a test task of another module reads: it belongs to every one of them, not only to the module whose folder it is in.
 - **A source file whose classes no test reaches.** It may write a generated file or be loaded by a name made at run time, so every test of its module and the modules above is picked.
+- **Reflection and dynamic loading.** A test that calls, itself or through a project class it reaches, `Class.forName`, `ClassLoader.loadClass`, `ServiceLoader`, a `MethodHandles` lookup, `java.lang.reflect.Proxy` or Kotlin's `kotlin.reflect.full`, may load a class that no class file names. Such a test is treated as able to reach every class of its own module and every main class of the modules it depends on, so it runs whenever any of them changes. `testwise why` says so: `uses reflection (ServiceLoader in app.ServiceTest), so it runs for any change in :app, :lib`.
 - **A source file with no known class.** A new file, or a file that did not compile, runs all tests of its module and the modules above it.
 - **A test with no stored passing result** always runs. A red run followed by no edit is still red.
 
-A class name written as text, such as `Class.forName("app.Plugin")`, is read as a reference. What testwise cannot see is a name built at run time, a `ServiceLoader` entry, and a resource read by a path made at run time. For those you have three tools. The resource and task-input rules above cover files. You can list a link yourself in `testwise.toml`:
+A class name written as text, such as `Class.forName("app.Plugin")`, is read as a reference. What testwise cannot see is a class loaded by code outside the project (a library or framework that scans the classpath or reads a name from a file), and a file read by a path made at run time. For those you have three tools. The resource and task-input rules above cover files. You can list a link yourself in `testwise.toml`:
 
 ```toml
 [edges]
@@ -164,7 +165,8 @@ In `~/.testwise` (or the folder named by `TESTWISE_HOME`). Delete the folder to 
 - The correctness check compared only the Gradle `test` tasks of the build above, not other test tasks, and did not run optional (heavy) tests. Six real changes is a small sample.
 - The class graph is coarse. A change in a low module picks most tests. testwise has no method-level reach.
 - Gradle's own build cache already makes a repeated plain run of unchanged modules fast, so against a warm Gradle the saving is smaller than against a cold full run.
-- A link that no compiled class shows is invisible: a class name built at run time, a `ServiceLoader` entry, a resource read by a path made at run time. Use `testwise.toml`, declared task inputs, or `--all` for these.
+- A link that no compiled class shows is invisible: a project class loaded by a library or framework (the reflection rule above sees only calls in the project's own classes), a file read by a path made at run time. Use `testwise.toml`, declared task inputs, or `--all` for these.
+- A test that uses reflection runs for every change in its own module and the modules below it, even when the class it loads did not change. That is the price of not missing one.
 - Compiling still takes time. A fresh copy answered from the store still had to compile its classes first (119 s on the build above).
 - Not built yet: the MCP server and running on another machine.
 - The build above was measured on a Windows laptop.

@@ -37,7 +37,7 @@ fn a_broken_change_fails_and_stays_failed_until_fixed() {
     fixture.write(pricing, &original.replace("cents * quantity", "cents * quantity * 2"));
     let (text, code) = fixture.testwise(&["test", "--no-daemon"]);
     assert_eq!(code, 1, "{text}");
-    assert!(text.starts_with("1 changed file -> 2 of 7 test classes picked (5 skipped as unaffected"), "{text}");
+    assert!(text.starts_with("1 changed file -> 3 of 7 test classes picked (4 skipped as unaffected"), "{text}");
     assert!(text.contains("FAILED  PricingTest > totalMultipliesByQuantity()"), "{text}");
     assert!(text.contains("expected: <900> but was: <1800>"), "{text}");
     assert!(text.contains("more: testwise show "), "{text}");
@@ -104,8 +104,8 @@ fn explicit_paths_and_git_refs_name_the_changes() {
     fixture.write("base/src/main/java/sample/base/Strings.java", &format!("{}\n// changed\n", fixture.read("base/src/main/java/sample/base/Strings.java")));
     let (text, code) = fixture.testwise(&["affected", "--no-daemon", "--since", "HEAD"]);
     assert_eq!(code, 0, "{text}");
-    assert!(text.contains("1 changed file -> 1 of 7 test classes would be picked"), "{text}");
-    assert!(text.contains("StringsTest"), "{text}");
+    assert!(text.contains("1 changed file -> 2 of 7 test classes would be picked"), "{text}");
+    assert!(text.contains("StringsTest") && text.contains("ReflectiveTest"), "{text}");
 }
 
 #[test]
@@ -141,39 +141,44 @@ fn a_test_that_passes_only_on_retry_is_flaky_not_passed() {
     assert!(flaky.contains("FlakyTest > failsOnlyTheFirstTime()   1x"), "{flaky}");
 }
 
+/// A test of the lowest module that reads a file of another module by a path made at run time, a link that no class file
+/// and no declared input shows. The file is `core/hidden.txt`.
+fn add_hidden_file_link(fixture: &Fixture) {
+    fixture.write("core/hidden.txt", "standard\n");
+    fixture.write(
+        "base/src/test/java/sample/base/HiddenFileTest.java",
+        "package sample.base;\n\nimport static org.junit.Assert.assertEquals;\n\nimport java.nio.file.Files;\nimport java.nio.file.Path;\nimport org.junit.Test;\n\npublic class HiddenFileTest {\n    @Test\n    public void readsAFileOfAnotherModule() throws Exception {\n        Path file = Path.of(String.join(\"/\", \"..\", \"core\", \"hidden.txt\"));\n        assertEquals(\"standard\", Files.readString(file).trim());\n    }\n}\n",
+    );
+}
+
 #[test]
 fn the_full_run_catches_a_test_that_selection_cannot_see() {
     let fixture = Fixture::new();
-    // The class name is built at run time, so no class file mentions Plugin and selection cannot link the two.
-    let reflective = "core/src/test/kotlin/sample/core/ReflectiveTest.kt";
-    let hidden = fixture.read(reflective).replace("Class.forName(\"sample.core.Plugin\")", "Class.forName(listOf(\"sample.core\", \"Plugin\").joinToString(\".\"))");
-    assert_ne!(hidden, fixture.read(reflective));
-    fixture.write(reflective, &hidden);
+    add_hidden_file_link(&fixture);
     let (text, code) = fixture.testwise(&["test", "--no-daemon"]);
     assert_eq!(code, 0, "{text}");
 
-    fixture.write("core/src/main/kotlin/sample/core/Plugin.kt", &fixture.read("core/src/main/kotlin/sample/core/Plugin.kt").replace("\"standard\"", "\"custom\""));
+    fixture.write("core/hidden.txt", "custom\n");
     let (text, code) = fixture.testwise(&["test", "--no-daemon"]);
     assert_eq!(code, 0, "selection cannot see the link, so the ordinary run skips the test (this is the known limit):\n{text}");
-    assert!(text.contains("6 skipped as unaffected") || text.contains("skipped as unaffected"), "{text}");
+    assert!(text.contains("skipped as unaffected"), "{text}");
 
     let (text, code) = fixture.testwise(&["test", "--all", "--no-daemon"]);
     assert_eq!(code, 1, "{text}");
-    assert!(text.contains("SELECTION MISS  sample.core.ReflectiveTest"), "{text}");
-    assert!(count_after(&text, "ran ") >= 7, "{text}");
+    assert!(text.contains("SELECTION MISS  sample.base.HiddenFileTest"), "{text}");
+    assert!(count_after(&text, "ran ") >= 8, "{text}");
 }
 
 #[test]
 fn a_toml_edge_makes_the_hidden_link_visible() {
     let fixture = Fixture::new();
-    let reflective = "core/src/test/kotlin/sample/core/ReflectiveTest.kt";
-    fixture.write(reflective, &fixture.read(reflective).replace("Class.forName(\"sample.core.Plugin\")", "Class.forName(listOf(\"sample.core\", \"Plugin\").joinToString(\".\"))"));
-    fixture.write("testwise.toml", "[edges]\n\"core/src/main/kotlin/sample/core/Plugin.kt\" = [\"ReflectiveTest\"]\n");
+    add_hidden_file_link(&fixture);
+    fixture.write("testwise.toml", "[edges]\n\"core/hidden.txt\" = [\"HiddenFileTest\"]\n");
     fixture.testwise(&["test", "--no-daemon"]);
-    fixture.write("core/src/main/kotlin/sample/core/Plugin.kt", &fixture.read("core/src/main/kotlin/sample/core/Plugin.kt").replace("\"standard\"", "\"custom\""));
+    fixture.write("core/hidden.txt", "custom\n");
     let (text, code) = fixture.testwise(&["test", "--no-daemon"]);
     assert_eq!(code, 1, "{text}");
-    assert!(text.contains("FAILED  ReflectiveTest"), "{text}");
+    assert!(text.contains("FAILED  HiddenFileTest"), "{text}");
 }
 
 #[test]

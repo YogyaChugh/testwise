@@ -1,7 +1,7 @@
 //! From changed files to tests, by the table in the design. Every rule that cannot be sure picks more tests, never fewer.
 
 use crate::config::ProjectConfig;
-use crate::index::{DependencyIndex, TestClass};
+use crate::index::{DependencyIndex, DynamicScope, TestClass};
 use crate::model::ProjectModel;
 use crate::util::{is_build_file, is_inside, relative_to};
 use serde::{Deserialize, Serialize};
@@ -33,12 +33,16 @@ pub struct Selector<'a> {
     /// Source files that declared an inline function when the last run was made. A file that stopped declaring one is still handled as if it did.
     previous_inline_files: &'a BTreeSet<String>,
     reaches: BTreeMap<String, BTreeMap<String, Option<String>>>,
+    /// The tests that use reflection or dynamic loading, with what they may reach that way.
+    dynamic: BTreeMap<String, DynamicScope>,
 }
 
 impl<'a> Selector<'a> {
     pub fn new(model: &'a ProjectModel, index: &'a DependencyIndex, config: &'a ProjectConfig, previous_inline_files: &'a BTreeSet<String>) -> Selector<'a> {
-        let reaches = index.tests.iter().map(|test| (test.name.clone(), index.reach(&test.name.replace('.', "/")))).collect();
-        Selector { model, index, config, previous_inline_files, reaches }
+        let reaches: BTreeMap<String, BTreeMap<String, Option<String>>> =
+            index.tests.iter().map(|test| (test.name.clone(), index.reach(&test.name.replace('.', "/")))).collect();
+        let dynamic = index.tests.iter().filter_map(|test| Some((test.name.clone(), index.dynamic_scope(model, test, &reaches[&test.name])?))).collect();
+        Selector { model, index, config, previous_inline_files, reaches, dynamic }
     }
 
     /// Every test, for a stated reason.
@@ -122,6 +126,13 @@ impl<'a> Selector<'a> {
                     reached = true;
                     let chain: Vec<String> = DependencyIndex::chain(reach, hit).iter().map(|c| c.replace('/', ".")).collect();
                     pick(&[test], Reason { text: format!("{relative} is reached: {}", chain.join(" -> ")), chain });
+                }
+            }
+            // A test that loads classes by a name made at run time, or through a registry, may use any of these classes.
+            for test in &self.index.tests {
+                let Some(scope) = self.dynamic.get(&test.name) else { continue };
+                if classes.iter().any(|c| self.index.classes.get(c).is_some_and(|class| scope.covers(class))) {
+                    pick(&[test], Reason::new(format!("{}: {relative} changed", scope.describe())));
                 }
             }
             if !reached {

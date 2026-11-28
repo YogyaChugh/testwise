@@ -35,8 +35,9 @@ fn every_row_of_the_selection_table() {
 
     let rows: Vec<(&str, BTreeSet<String>, BTreeSet<String>)> = vec![
         ("a main file reaches only the tests that use it", select(&["app/src/main/kotlin/sample/app/Banner.kt"]), set(&["BannerTest"])),
-        ("a main file is followed across modules", select(&["core/src/main/kotlin/sample/core/Pricing.kt"]), set(&["PricingTest", "CartTest"])),
-        ("a Java file in the lowest module", select(&["base/src/main/java/sample/base/Strings.java"]), set(&["StringsTest"])),
+        // ReflectiveTest calls Class.forName, so it may load any class of :core and :base and runs for a change to either.
+        ("a main file is followed across modules", select(&["core/src/main/kotlin/sample/core/Pricing.kt"]), set(&["PricingTest", "CartTest", "ReflectiveTest"])),
+        ("a Java file in the lowest module", select(&["base/src/main/java/sample/base/Strings.java"]), set(&["StringsTest", "ReflectiveTest"])),
         ("a test source file picks that test", select(&["app/src/test/kotlin/sample/app/BannerTest.kt"]), set(&["BannerTest"])),
         ("a constant in a test helper runs the tests of its module", select(&["core/src/test/kotlin/sample/core/TestData.kt"]), core_tests.clone()),
         ("a Kotlin const val runs every test above it", select(&["core/src/main/kotlin/sample/core/Rates.kt"]), above_base.clone()),

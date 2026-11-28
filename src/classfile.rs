@@ -1,6 +1,7 @@
 //! A reader for Java class files, with only what the dependency index needs: the classes a class mentions,
 //! its source file, whether it declares a constant other classes copy, whether it has test methods, and the
-//! `$i$f$name` markers Kotlin leaves in a method that inlined a function. The format is small and stable.
+//! `$i$f$name` markers Kotlin leaves in a method that inlined a function, and the calls that load classes in ways no
+//! class file shows (reflection, `ServiceLoader`). The format is small and stable.
 
 use crate::util::sha256_hex;
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,9 @@ pub struct ClassInfo {
     pub declares_constant: bool,
     /// Names of inline functions this class called, from the `$i$f$name` local variables Kotlin leaves behind.
     pub inline_calls: Vec<String>,
+    /// The calls this class makes that can reach classes no class file names: `Class.forName`, `ServiceLoader.load`, ...
+    #[serde(default)]
+    pub dynamic_loading: Vec<String>,
 }
 
 const TEST_ANNOTATIONS: [&str; 6] = [
@@ -73,6 +77,10 @@ impl<'a> Reader<'a> {
 enum Constant {
     Utf8(String),
     Class(u16),
+    /// A field, method or interface method reference: its class and its name and type.
+    Member(u16, u16),
+    /// A name and a descriptor.
+    NameAndType(u16, u16),
     Other,
 }
 
@@ -149,6 +157,7 @@ pub fn parse(bytes: &[u8]) -> Result<ClassInfo, String> {
 
     let mut refs = referenced_names(&pool);
     refs.remove(&name);
+    let dynamic_loading = dynamic_loading(&pool);
     Ok(ClassInfo {
         name,
         hash: sha256_hex(bytes),
@@ -159,7 +168,37 @@ pub fn parse(bytes: &[u8]) -> Result<ClassInfo, String> {
         has_test_methods,
         declares_constant,
         inline_calls: inline_calls.into_iter().collect(),
+        dynamic_loading,
     })
+}
+
+/// The calls in the constant pool that load or reach classes by a name or a registry made at run time, by a readable name.
+/// Only calls count, not a mere mention: every lambda names `MethodHandles$Lookup` in its bootstrap method, and that loads nothing.
+fn dynamic_loading(pool: &Pool) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    for constant in &pool.0 {
+        let Constant::Member(class, name_and_type) = constant else { continue };
+        let Some(Constant::NameAndType(name, descriptor)) = pool.0.get(*name_and_type as usize) else { continue };
+        let (Some(class), Some(name), Some(descriptor)) = (pool.class_name(*class), pool.utf8(*name), pool.utf8(*descriptor)) else { continue };
+        if let Some(kind) = dynamic_call(class, name, descriptor) {
+            found.insert(kind.to_string());
+        }
+    }
+    found.into_iter().collect()
+}
+
+fn dynamic_call(class: &str, name: &str, descriptor: &str) -> Option<&'static str> {
+    match (class, name) {
+        ("java/lang/Class", "forName") => Some("Class.forName"),
+        // Any class loader, whatever type the call names: `loadClass(String)` and `loadClass(String, boolean)`.
+        (_, "loadClass") if descriptor.starts_with("(Ljava/lang/String;") => Some("ClassLoader.loadClass"),
+        ("java/util/ServiceLoader", _) => Some("ServiceLoader"),
+        ("java/lang/invoke/MethodHandles", "lookup" | "publicLookup" | "privateLookupIn") => Some("MethodHandles.lookup"),
+        ("java/lang/invoke/MethodHandles$Lookup", _) if name.starts_with("find") || name.starts_with("unreflect") => Some("MethodHandles.Lookup"),
+        ("java/lang/reflect/Proxy", "newProxyInstance" | "getProxyClass") => Some("Proxy"),
+        (class, _) if class.starts_with("kotlin/reflect/full/") => Some("kotlin.reflect.full"),
+        _ => None,
+    }
 }
 
 fn read_pool(reader: &mut Reader) -> Result<Pool, String> {
@@ -174,7 +213,9 @@ fn read_pool(reader: &mut Reader) -> Result<Pool, String> {
                 Constant::Utf8(String::from_utf8_lossy(reader.take(length)?).into_owned())
             }
             7 => Constant::Class(reader.u2()?),
-            3 | 4 | 9 | 10 | 11 | 12 | 17 | 18 => {
+            9..=11 => Constant::Member(reader.u2()?, reader.u2()?),
+            12 => Constant::NameAndType(reader.u2()?, reader.u2()?),
+            3 | 4 | 17 | 18 => {
                 reader.skip(4)?;
                 Constant::Other
             }
@@ -293,7 +334,7 @@ fn referenced_names(pool: &Pool) -> BTreeSet<String> {
                     names.insert(name);
                 }
             }
-            Constant::Other => {}
+            Constant::Member(..) | Constant::NameAndType(..) | Constant::Other => {}
         }
     }
     names
@@ -347,6 +388,22 @@ mod tests {
         assert_eq!(class_like("hello world"), None);
         assert_eq!(class_like("Plugin"), None);
         assert_eq!(class_like("1.5"), None);
+    }
+
+    #[test]
+    fn calls_that_load_classes_at_run_time_are_recognised_and_lambdas_are_not() {
+        assert_eq!(dynamic_call("java/lang/Class", "forName", "(Ljava/lang/String;)Ljava/lang/Class;"), Some("Class.forName"));
+        assert_eq!(dynamic_call("java/net/URLClassLoader", "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;"), Some("ClassLoader.loadClass"));
+        assert_eq!(dynamic_call("java/util/ServiceLoader", "load", "(Ljava/lang/Class;)Ljava/util/ServiceLoader;"), Some("ServiceLoader"));
+        assert_eq!(dynamic_call("java/lang/invoke/MethodHandles", "lookup", "()Ljava/lang/invoke/MethodHandles$Lookup;"), Some("MethodHandles.lookup"));
+        assert_eq!(dynamic_call("java/lang/invoke/MethodHandles$Lookup", "findVirtual", "(...)"), Some("MethodHandles.Lookup"));
+        assert_eq!(dynamic_call("java/lang/reflect/Proxy", "newProxyInstance", "(...)"), Some("Proxy"));
+        assert_eq!(dynamic_call("kotlin/reflect/full/KClasses", "getMemberFunctions", "(...)"), Some("kotlin.reflect.full"));
+        // What every lambda and string concatenation carries, and ordinary calls: none of them loads a class by a name.
+        assert_eq!(dynamic_call("java/lang/invoke/LambdaMetafactory", "metafactory", "(Ljava/lang/invoke/MethodHandles$Lookup;)V"), None);
+        assert_eq!(dynamic_call("java/lang/invoke/StringConcatFactory", "makeConcatWithConstants", "(Ljava/lang/invoke/MethodHandles$Lookup;)V"), None);
+        assert_eq!(dynamic_call("java/lang/Class", "getName", "()Ljava/lang/String;"), None);
+        assert_eq!(dynamic_call("sample/Cache", "loadClass", "(I)V"), None);
     }
 
     #[test]
