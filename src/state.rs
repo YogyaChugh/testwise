@@ -103,12 +103,21 @@ impl ProjectState {
         self.write("snapshot.json", files);
     }
 
+    /// The files as of the last full run (every test ran), which `verify` compares with.
+    pub fn save_full_snapshot(&self, files: &BTreeMap<String, FileState>) {
+        self.write("full-snapshot.json", files);
+    }
+
+    /// The files that are new, gone or different compared with the last full run, or none if there was no such run.
+    pub fn changed_since_full_run(&self, current: &BTreeMap<String, FileState>) -> Option<Vec<String>> {
+        let before: BTreeMap<String, FileState> = self.read("full-snapshot.json")?;
+        Some(differences(&before, current))
+    }
+
     /// The files that are new, gone or different compared with the last finished run, or none if there was no such run.
     pub fn changed_since(&self, current: &BTreeMap<String, FileState>) -> Option<Vec<String>> {
         let before = self.snapshot()?;
-        let mut changed: BTreeSet<String> = current.iter().filter(|(path, state)| before.get(*path).map(|b| &b.hash) != Some(&state.hash)).map(|(path, _)| path.clone()).collect();
-        changed.extend(before.keys().filter(|path| !current.contains_key(*path)).cloned());
-        Some(changed.into_iter().collect())
+        Some(differences(&before, current))
     }
 
     // The source files that declared an inline function at the last run.
@@ -153,12 +162,21 @@ impl ProjectState {
     }
 
     pub fn latest_run(&self) -> Option<RunRecord> {
-        let newest = fs::read_dir(self.dir.join("runs"))
-            .ok()?
-            .flatten()
-            .filter_map(|entry| entry.path().file_stem()?.to_str()?.strip_prefix('r')?.parse::<u32>().ok())
-            .max()?;
+        let newest = *self.run_numbers().last()?;
         self.run(&format!("r{newest}"))
+    }
+
+    /// The newest run in which every test ran, and nothing stopped it.
+    pub fn latest_full_run(&self) -> Option<RunRecord> {
+        self.run_numbers().into_iter().rev().filter_map(|number| self.run(&format!("r{number}"))).find(|run| run.full && run.problem.is_none())
+    }
+
+    fn run_numbers(&self) -> Vec<u32> {
+        let mut numbers: Vec<u32> = fs::read_dir(self.dir.join("runs"))
+            .map(|entries| entries.flatten().filter_map(|entry| entry.path().file_stem()?.to_str()?.strip_prefix('r')?.parse::<u32>().ok()).collect())
+            .unwrap_or_default();
+        numbers.sort();
+        numbers
     }
 
     // The reasons behind the last answer, for `why`.
@@ -198,6 +216,13 @@ impl ProjectState {
     fn write<T: Serialize>(&self, name: &str, value: &T) {
         let _ = write_atomic(&self.dir.join(name), serde_json::to_string(value).unwrap_or_default().as_bytes());
     }
+}
+
+/// The files that are new, gone or different in `current` compared with `before`.
+fn differences(before: &BTreeMap<String, FileState>, current: &BTreeMap<String, FileState>) -> Vec<String> {
+    let mut changed: BTreeSet<String> = current.iter().filter(|(path, state)| before.get(*path).map(|b| &b.hash) != Some(&state.hash)).map(|(path, _)| path.clone()).collect();
+    changed.extend(before.keys().filter(|path| !current.contains_key(*path)).cloned());
+    changed.into_iter().collect()
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ use crate::state::{FileState, ProjectState};
 use crate::store::ResultStore;
 use crate::summary::{self, AffectedSummary, AffectedTest};
 use crate::util::{is_ignored_path, no_window, now_seconds, slashed, walk_project};
+use crate::verify;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -70,6 +71,7 @@ impl Engine {
         match request.command.as_str() {
             "test" => self.submit(&root, "test", || self.run_tests(&root, request)),
             "affected" => self.submit(&root, "affected", || self.affected(&root, request)),
+            "verify" => self.submit(&root, "verify", || self.verify(&root, request)),
             "why" => self.why(&root, request.args.first().map(String::as_str)),
             "show" => self.show(&root, &request.args),
             "log" => self.log(&root, request),
@@ -175,6 +177,9 @@ impl Engine {
         state.save_inline_files(&plan.index.inline_files);
         if plan.updates_snapshot {
             state.save_snapshot(&plan.files);
+            if full {
+                state.save_full_snapshot(&plan.files);
+            }
         }
         let summary = summary::summarize(&record);
         Answer { text: summary::render(&summary), data: serde_json::to_value(&summary).unwrap_or_default(), ok: summary.all_clear() }
@@ -299,6 +304,108 @@ impl Engine {
         Answer::ok(summary::render_affected(&summary), &summary)
     }
 
+    // verify
+
+    /// Runs the picked tests alone and then every test, and reports each test selection skipped whose result is not what it
+    /// was in the last full run, after a rerun on the same code to tell a miss from a flaky test.
+    fn verify(&self, root: &Path, request: &Request) -> Answer {
+        let started = Instant::now();
+        let state = self.state_of(root);
+        let config = match ProjectConfig::load(root) {
+            Ok(config) => config,
+            Err(message) => return Answer::failed(message),
+        };
+        let baseline = state.latest_full_run();
+        let plan = match self.prepare(root, &state, config, request) {
+            Ok(plan) => plan,
+            Err(Stop::DoesNotCompile { problem, .. }) => return Answer::failed(problem),
+            Err(Stop::Other(message)) => return Answer::failed(message),
+        };
+        // The change to check is the one since the full run the results are compared with, unless the request names one.
+        let changed = if plan.updates_snapshot { state.changed_since_full_run(&plan.files).or_else(|| plan.changed.clone()) } else { plan.changed.clone() };
+        let Some(changed) = changed else {
+            return Answer::failed(
+                "There is no change to check: this folder has no earlier run. Name the change with paths or --since <git ref>, or run testwise test --all first.",
+            );
+        };
+        let previous_inline = state.inline_files();
+        let selector = Selector::new(&plan.model, &plan.index, &plan.config, &previous_inline);
+        let selection = selector.select(&changed);
+        let picked_names: BTreeSet<String> = selection.picked.keys().cloned().collect();
+        let picked: Vec<TestClass> = plan.index.tests.iter().filter(|t| picked_names.contains(&t.name)).cloned().collect();
+
+        let runs = (|| -> Result<_, String> {
+            let alone = runner::run_with_retry(&plan.gradle, &plan.model, &picked)?;
+            let full = runner::run_with_retry(&plan.gradle, &plan.model, &plan.index.tests)?;
+            Ok((alone, full))
+        })();
+        let (alone, full) = match runs {
+            Ok(runs) => runs,
+            Err(message) => return Answer::failed(message),
+        };
+        let before: BTreeMap<String, verify::Outcome> =
+            baseline.iter().flat_map(|run| run.outcomes.iter()).map(|o| (o.result.test_class.clone(), verify::Outcome::of(&o.result))).collect();
+        let names: Vec<String> = plan.index.tests.iter().map(|t| t.name.clone()).collect();
+        let suspects = verify::suspects(&names, &picked_names, &before, &full);
+        let suspect_tests: Vec<TestClass> = plan.index.tests.iter().filter(|t| suspects.contains(&t.name)).cloned().collect();
+        let rerun = match runner::run(&plan.gradle, &plan.model, &suspect_tests) {
+            Ok(rerun) => rerun,
+            Err(message) => return Answer::failed(message),
+        };
+        let (misses, mut flaky) = verify::judge(&suspects, &before, &full, &rerun);
+        flaky.extend(verify::unsteady(&picked_names, &alone, &full));
+
+        // Every test ran on the current code: this is a full run, and the new baseline.
+        let fingerprinter = Fingerprinter::new(&plan.model, &plan.index, &plan.config, &request.properties).with_hash_cache(self.home.file_hashes());
+        let mut outcomes = Vec::new();
+        for test in &plan.index.tests {
+            let fingerprint = fingerprinter.fingerprint(test);
+            let result = full[&test.name].clone();
+            self.store.put(&fingerprint, &result);
+            let reasons = selection.picked.get(&test.name).cloned().unwrap_or_default();
+            outcomes.push(ClassOutcome { result, fingerprint, served: false, reasons });
+        }
+        fingerprinter.save_hash_cache();
+        state.count_run(true, None);
+        let run_id = state.next_run_id();
+        let record = RunRecord {
+            id: run_id.clone(),
+            started_at: now_seconds(),
+            duration_ms: started.elapsed().as_millis() as u64,
+            changed_files: Some(changed.len()),
+            total: plan.index.tests.len(),
+            picked: picked.len(),
+            skipped: plan.index.tests.len() - picked.len(),
+            served: 0,
+            ran: plan.index.tests.len(),
+            full: true,
+            outcomes,
+            missed_by_selection: misses.iter().map(|m| m.test.clone()).collect(),
+            problem: None,
+        };
+        state.save_run(&record);
+        state.save_selection(&selection.picked);
+        let flaky_cases: Vec<String> = record.outcomes.iter().flat_map(|o| o.result.flaky_cases.iter().map(|case| format!("{} > {}", o.result.test_class, case))).collect();
+        state.note_flaky(&flaky_cases, &run_id);
+        state.save_inline_files(&plan.index.inline_files);
+        if plan.updates_snapshot {
+            state.save_snapshot(&plan.files);
+            state.save_full_snapshot(&plan.files);
+        }
+        let summary = verify::VerifySummary {
+            run: run_id,
+            changed_files: changed.len(),
+            total_classes: plan.index.tests.len(),
+            picked_classes: picked.len(),
+            baseline: baseline.map(|run| run.id),
+            failed_classes: record.outcomes.iter().filter(|o| o.result.failed()).count(),
+            misses,
+            flaky,
+            duration_ms: record.duration_ms,
+        };
+        Answer { text: verify::render(&summary), data: serde_json::to_value(&summary).unwrap_or_default(), ok: summary.misses.is_empty() }
+    }
+
     // why, show, log, flaky
 
     fn why(&self, root: &Path, wanted: Option<&str>) -> Answer {
@@ -320,6 +427,13 @@ impl Engine {
             .or_else(|| latest.as_ref().and_then(|run| run.outcomes.iter().find(|o| o.result.test_class == test_class).map(|o| o.reasons.clone())))
             .unwrap_or_default();
         if reasons.is_empty() {
+            if let Some(run) = latest.as_ref().filter(|run| run.missed_by_selection.contains(&test_class)) {
+                let text = format!(
+                    "{test_class} was not picked for the change of run {}, but its result changed in the full run: a miss in selection.\nNo class, resource or declared input links it to the change. List the link in testwise.toml ([edges]), and please report it.\n",
+                    run.id
+                );
+                return Answer::ok(text, serde_json::json!({ "test": test_class, "missed_in": run.id }));
+            }
             return Answer::failed(format!("{test_class} was not picked in the last answer, so nothing made it run."));
         }
         let mut text = format!("{} was picked because:\n", test_class.rsplit('.').next().unwrap_or(&test_class));

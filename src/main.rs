@@ -44,6 +44,15 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Check the picks against a full run: run every test, and report each test whose result changed although it was not picked.
+    /// The change is the one since the last full run, unless paths or --since name it. The exit code is 1 when a test was missed.
+    Verify {
+        /// Treat these files as the changes.
+        paths: Vec<String>,
+        /// Take the changes from `git diff` against this ref.
+        #[arg(long)]
+        since: Option<String>,
+    },
     /// Why a test was picked. Give a name or an id like t3.
     Why { test: String },
     /// The message and the stack of one test, with the first lines of its output. Example: show r1 t3
@@ -90,6 +99,7 @@ fn main() -> ExitCode {
         }
         Command::Test { paths, since, all } => request("test", paths.clone(), since.clone(), *all, None, None, &cli.properties),
         Command::Affected { paths, since, all } => request("affected", paths.clone(), since.clone(), *all, None, None, &cli.properties),
+        Command::Verify { paths, since } => request("verify", paths.clone(), since.clone(), false, None, None, &cli.properties),
         Command::Why { test } => request("why", vec![test.clone()], None, false, None, None, &cli.properties),
         Command::Show { run, test } => request("show", vec![run.clone(), test.clone()], None, false, None, None, &cli.properties),
         Command::Log { run, test, lines, grep } => request("log", vec![run.clone(), test.clone()], None, false, lines.clone(), grep.clone(), &cli.properties),

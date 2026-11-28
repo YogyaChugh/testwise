@@ -23,3 +23,4 @@ pub mod state;
 pub mod store;
 pub mod summary;
 pub mod util;
+pub mod verify;

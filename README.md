@@ -129,6 +129,7 @@ starve_after_seconds = 60
 |---|---|
 | `testwise test [paths...] [--since <git ref>] [--all]` | The summary above. By default the changes are your files against the last run |
 | `testwise affected [paths...] [--since <git ref>] [--all]` | What would run, and nothing is run |
+| `testwise verify [paths...] [--since <git ref>]` | Runs the picked tests and then every test, and reports each test whose result changed although it was not picked (a miss). Exit code 1 on a miss |
 | `testwise why <test>` | The changed file and the chain of classes that made this test run |
 | `testwise show <run> <test>` | The message and the stack, without framework frames, and the first lines of output |
 | `testwise log <run> <test> [--lines 40-80] [--grep text]` | A slice of the test's output |
@@ -141,6 +142,61 @@ Every command also takes `-P<name>` or `-P<name>=<value>` (repeatable), which te
 Test classes with nested classes (JUnit 5 `@Nested`) are one class to testwise: they run with the class around them and are reported under it, as `Inner > case`. The classes to run go to Gradle in a file, so a build with any number of test classes works on a system with a short command-line limit.
 
 Every command takes `--json`. The exit code is 0 when all is well and 1 when a test failed, the project did not compile, or the command could not run.
+
+## Checking the picks in CI
+
+To trust selection on your own project, check it there. `testwise verify` works out the picks for a change, runs the picked tests, then runs every test, and compares each result with the last full run (`testwise test --all`, a scheduled full run, or an earlier `verify`). A test that was not picked but whose result changed is a suspected miss. It runs once more on the same code: if it flips back, it is reported as flaky; if it keeps its new result, it is a miss, and the exit code is 1.
+
+```
+$ testwise verify
+verify: 2 changed files -> 4 of 41 test classes picked; all 41 ran (compared with the full run r12)
+full run: 1 of 41 test classes failed
+
+MISS    app.PluginTest   passed in r12, failed now and again on a rerun; selection skipped it   (testwise why PluginTest)
+FLAKY   app.CacheTest   failed in the full run, passed on a rerun of the same code
+
+1 miss: selection skipped a test whose result changed. This is a bug in selection, or a link to list in testwise.toml.
+```
+
+The change it checks is the one since that last full run, so the two match. Paths or `--since <git ref>` name another change. With no earlier full run in the folder, a test that was not picked and fails counts as a miss. `--json` gives the same facts to a program.
+
+A GitHub Actions workflow with a fast job on every push and a check every night. The cache keeps `~/.testwise` (the stored results and the state of the last run) between runs. A test is skipped only when a clean pass is stored for exactly the same code, so a cache from an older commit can make a run faster, never wrong.
+
+```yaml
+name: tests
+
+on:
+  push:
+  schedule:
+    - cron: "0 3 * * *" # every night
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install testwise
+        run: |
+          curl -fsSL https://github.com/YogyaChugh/testwise/releases/download/v0.1.2/testwise-v0.1.2-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/testwise-v0.1.2-x86_64-unknown-linux-gnu" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.testwise
+          key: testwise-${{ runner.os }}-${{ github.sha }}
+          restore-keys: testwise-${{ runner.os }}-
+      - name: Run the tests the change can affect
+        if: github.event_name == 'push'
+        run: testwise test --no-daemon
+      - name: Check the picks against a full run
+        if: github.event_name == 'schedule'
+        run: testwise verify --no-daemon
+```
+
+Without a scheduled job, `every = N` in `testwise.toml` does a lighter version of the same: every Nth `testwise test` runs every test and reports `SELECTION MISS` for a test that failed although the changes did not pick it.
 
 ## FAQ
 
