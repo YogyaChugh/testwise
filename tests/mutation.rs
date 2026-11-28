@@ -5,14 +5,13 @@
 
 mod common;
 
-use common::Fixture;
+use common::{failing, Fixture};
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Instant;
 use testwise::config::ProjectConfig;
 use testwise::index::DependencyIndex;
 use testwise::gradle::Gradle;
-use testwise::junit;
 use testwise::model::ProjectModel;
 use testwise::runner;
 use testwise::select::Selector;
@@ -43,21 +42,6 @@ fn production_files(fixture: &Fixture, model: &ProjectModel) -> BTreeSet<String>
         }
     }
     files.into_iter().map(|file| file.strip_prefix(&format!("{}/", fixture.path(""))).map(str::to_string).unwrap_or(file)).collect()
-}
-
-/// The tests that failed in the last Gradle run, from the result files of every test task.
-fn failing(model: &ProjectModel) -> (BTreeSet<String>, usize) {
-    let mut failed = BTreeSet::new();
-    let mut seen = 0;
-    for task in model.modules.iter().flat_map(|m| &m.test_tasks) {
-        for (class, result) in junit::read_directory(Path::new(&task.results_dir), None) {
-            seen += 1;
-            if result.failed() {
-                failed.insert(class);
-            }
-        }
-    }
-    (failed, seen)
 }
 
 #[test]

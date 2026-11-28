@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -127,6 +128,21 @@ pub fn short_form(path: &Path) -> PathBuf {
 #[cfg(not(windows))]
 pub fn short_form(path: &Path) -> PathBuf {
     path.to_path_buf()
+}
+
+/// The tests that failed in the last Gradle run, from the result files of every test task, and how many result files there were.
+pub fn failing(model: &ProjectModel) -> (BTreeSet<String>, usize) {
+    let mut failed = BTreeSet::new();
+    let mut seen = 0;
+    for task in model.modules.iter().flat_map(|m| &m.test_tasks) {
+        for (class, result) in testwise::junit::read_directory(Path::new(&task.results_dir), None) {
+            seen += 1;
+            if result.failed() {
+                failed.insert(class);
+            }
+        }
+    }
+    (failed, seen)
 }
 
 /// Copies a folder, leaving out build output, so a copy starts clean.

@@ -43,7 +43,7 @@ The first version supports Gradle projects on the JVM (Kotlin and Java, JUnit 4 
 
 ### Project model
 
-Read through a small Gradle init script that testwise passes on the command line (nothing is added to the user's build). It reports, per project: its source sets with their source and resource folders and class output folders, its project dependencies, the test tasks and their configured inputs. Cached; read again when a build file changes.
+Read through a small Gradle init script that testwise passes on the command line (nothing is added to the user's build). It reports, per project: its source sets with their source and resource folders and class output folders, its project dependencies (named by any configuration, so a module used only as an annotation processor counts), the test tasks and their configured inputs. Cached; read again when a build file changes.
 
 ### Dependency index
 

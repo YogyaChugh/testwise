@@ -67,15 +67,14 @@ void writeModel(g) {
                     classesDirs  : ss.output.classesDirs.files.collect { n(it) }.sort(),
                     resourcesDir : (ss.output.resourcesDir == null ? null : n(ss.output.resourcesDir))
                 ]
-                [ss.compileClasspathConfigurationName, ss.runtimeClasspathConfigurationName].each { name ->
-                    def conf = p.configurations.findByName(name)
-                    if (conf != null) {
-                        conf.allDependencies.each { d ->
-                            if (d instanceof org.gradle.api.artifacts.ProjectDependency) {
-                                projectDeps << d.path
-                            }
-                        }
-                    }
+            }
+        }
+        // A project named by any configuration is a dependency, not only one on a classpath: an annotation processor
+        // (annotationProcessor, kapt, ksp) changes the classes it generates, so its change must reach the tests above it.
+        p.configurations.each { conf ->
+            conf.dependencies.each { d ->
+                if (d instanceof org.gradle.api.artifacts.ProjectDependency && d.path != p.path) {
+                    projectDeps << d.path
                 }
             }
         }
