@@ -198,8 +198,8 @@ jobs:
           java-version: 21
       - name: Install testwise
         run: |
-          curl -fsSL https://github.com/YogyaChugh/testwise/releases/download/v0.1.2/testwise-v0.1.2-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/testwise-v0.1.2-x86_64-unknown-linux-gnu" >> "$GITHUB_PATH"
+          curl -fsSL https://github.com/YogyaChugh/testwise/releases/download/v0.1.3/testwise-v0.1.3-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/testwise-v0.1.3-x86_64-unknown-linux-gnu" >> "$GITHUB_PATH"
       - uses: actions/cache@v4
         with:
           path: ~/.testwise
