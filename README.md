@@ -10,7 +10,7 @@ It is made for people who want a fast answer after an edit, and for coding agent
 
 ## Why
 
-One real build, measured: 15 Gradle modules, Kotlin, 602 test classes.
+One real build, measured: 14 Gradle modules, Kotlin and Java, 602 test classes.
 
 - A change to one module ran 135 of the 602 test classes in 162 s. The full run took 483 s.
 - A fresh copy of the same commit was served entirely from the stored results.
@@ -125,7 +125,7 @@ starve_after_seconds = 60
 | Command | Gives |
 |---|---|
 | `testwise test [paths...] [--since <git ref>] [--all]` | The summary above. By default the changes are your files against the last run |
-| `testwise affected [paths...]` | What would run, and nothing is run |
+| `testwise affected [paths...] [--since <git ref>] [--all]` | What would run, and nothing is run |
 | `testwise why <test>` | The changed file and the chain of classes that made this test run |
 | `testwise show <run> <test>` | The message and the stack, without framework frames, and the first lines of output |
 | `testwise log <run> <test> [--lines 40-80] [--grep text]` | A slice of the test's output |
