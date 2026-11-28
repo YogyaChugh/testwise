@@ -28,7 +28,7 @@ cd testwise
 cargo build --release
 ```
 
-The program is `target/release/testwise` (`testwise.exe` on Windows). Put it on your path. Prebuilt downloads will come from GitHub Releases once a release exists.
+The program is `target/release/testwise` (`testwise.exe` on Windows). Put it on your path. Or skip the build: ready programs for Windows, macOS (Apple silicon) and Linux are on the [Releases page](https://github.com/YogyaChugh/testwise/releases/latest).
 
 You also need Java and Gradle for the projects you test. testwise uses your project's own `gradlew`.
 
