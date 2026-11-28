@@ -82,12 +82,13 @@ pub fn serve(home: Home) -> Result<(), String> {
 fn handle(shared: &Shared, mut request: tiny_http::Request) {
     let authorized = request.headers().iter().any(|h| h.field.equiv("Authorization") && h.value.as_str() == format!("Bearer {}", shared.token));
     if !authorized {
-        let _ = request.respond(Response::from_string("wrong token").with_status_code(401));
+        let _ = request.respond(Response::from_string("wrong token").with_status_code(401).with_chunked_threshold(usize::MAX));
         return;
     }
     shared.active.fetch_add(1, Ordering::SeqCst);
     let body = match (request.method(), request.url()) {
-        (Method::Post, "/ping") => "pong".to_string(),
+        // The version lets a client of another version refuse clearly instead of misreading the answers.
+        (Method::Post, "/ping") => format!("pong {}", client::VERSION),
         (Method::Post, "/stop") => {
             shared.stop.store(true, Ordering::SeqCst);
             "stopping".to_string()
@@ -96,7 +97,9 @@ fn handle(shared: &Shared, mut request: tiny_http::Request) {
         _ => String::new(),
     };
     let json = Header::from_bytes(&b"Content-Type"[..], &b"application/json; charset=utf-8"[..]).unwrap();
-    let _ = request.respond(Response::from_string(body).with_header(json));
+    // Always with a Content-Length: the HTTP server would send an answer of 32 KB or more in chunks otherwise, which
+    // testwise 0.1.x clients cannot read.
+    let _ = request.respond(Response::from_string(body).with_header(json).with_chunked_threshold(usize::MAX));
     *shared.last_activity.lock().unwrap() = Instant::now();
     shared.active.fetch_sub(1, Ordering::SeqCst);
 }

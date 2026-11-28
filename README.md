@@ -61,7 +61,7 @@ The first answer is always short. If you want the stack trace, the output of one
 
 The first run in a folder runs every test, because testwise has nothing to compare with yet. After that it compares your files with the state of the last run and picks from there.
 
-On first use testwise starts a small background process (the daemon). It keeps the queue and the result store for the whole machine, uses under 10 MB of memory while idle (7 MB measured), and stops by itself after thirty minutes without a request. `testwise stop` stops it now. `--no-daemon` does the work in the program you typed instead.
+On first use testwise starts a small background process (the daemon). It keeps the queue and the result store for the whole machine, uses under 10 MB of memory while idle (7 MB measured), and stops by itself after thirty minutes without a request. `testwise stop` stops it now. `--no-daemon` does the work in the program you typed instead. The program and the daemon must be the same version: after an upgrade, a command that finds the old daemon still running says so, and `testwise stop` ends it.
 
 ## How it decides what to run
 
