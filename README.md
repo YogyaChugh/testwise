@@ -198,6 +198,27 @@ jobs:
 
 Without a scheduled job, `every = N` in `testwise.toml` does a lighter version of the same: every Nth `testwise test` runs every test and reports `SELECTION MISS` for a test that failed although the changes did not pick it.
 
+## How it compares
+
+Running only the tests a change can affect is an old idea, under several names: regression test selection, test impact analysis, predictive test selection. The authors of Ekstazi wrote in 2015 that regression test selection "was proposed over three decades ago". testwise is one more tool for it, not the first. Three others, each described from its own documentation (read in November 2026):
+
+| | Open source | Build tools | How it finds what a test depends on | Runs locally | Needs a server |
+|---|---|---|---|---|---|
+| **testwise** | Yes (Apache 2.0) | Gradle (Kotlin and Java, JUnit 4 and 5) | Statically: reads the compiled classes of the build, class by class, and widens the pick where classes cannot show a link | Yes | No |
+| **[Ekstazi](https://github.com/gliga/ekstazi)** | Yes (Apache 2.0) | Maven (JUnit 3 and 4 in its table of tested versions) | Dynamically: it "tracks dynamic dependencies of tests on files" while the tests run | Yes, in the Maven build | No server is mentioned |
+| **[STARTS](https://github.com/TestingResearchIllinois/starts)** | Yes (University of Illinois/NCSA licence) | Maven ("Maven-based Java programs", Surefire 2.14 and above) | Statically, by class: "a static class-level regression test selection tool" | Yes, as a Maven plugin | No server is mentioned |
+| **[Develocity Predictive Test Selection](https://docs.develocity.ai/predictive-test-selection/)** | No (a commercial extension of Develocity) | Gradle (5.4 and later) and Maven (Surefire and Failsafe 2.22.2 and later), tests on the JUnit Platform | Learned: "a machine-learning model that learns from your organization's own build history", not static analysis or coverage | In local and CI builds, but each selection asks the server | Yes: Develocity 2022.2 or later, with Build Scan data published |
+
+Where testwise fits:
+
+- **Local and free.** One program, no account, no server, nothing leaves the machine. The results of one checkout answer the next on the same machine.
+- **Made for Gradle**, including Kotlin and builds of many modules. Ekstazi and STARTS document Maven; Develocity supports Gradle but needs its server and a history of builds (at least 14 days of changes, its documentation says) before it makes predictions.
+- **No change to the build files.** testwise passes Gradle an init script on the command line.
+- **It explains each pick.** `testwise why` names the changed file and the chain of classes to the test.
+- **When it is unsure, it runs the test.** Develocity's documentation says plainly that predictive selection "trades testing comprehensiveness for faster feedback" and "will rarely skip a test which would have failed"; testwise skips a test only when nothing it can see links it to the change, or when a pass is stored for exactly the same code.
+
+And where the others do more. Ekstazi watches what each test really touches while it runs, so it sees a class loaded by a library or a file read at run time, which testwise, reading classes, can only widen around (see Limits). Develocity learns from history, so it can skip a test that the change does reach when its model judges the test "unlikely to provide a useful test signal", which saves more time; testwise would run it. Ekstazi and STARTS come with published research evaluations; testwise has its own mutation checks and the measurements above, on one real build. `testwise verify` is there so you can check it on yours.
+
 ## FAQ
 
 **Can it give a wrong green?**
