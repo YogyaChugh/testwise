@@ -1,12 +1,48 @@
 # testwise
 
-testwise runs only the tests your changes can affect, and tells you the result in a few lines. It remembers results, so the same code is never tested twice on one machine.
+Run only the tests your change can affect, for Gradle builds (Kotlin and Java).
+
+testwise reads the compiled classes of your build, works out which test classes can reach the code you changed, and runs only those. It remembers every pass, so the same code is not tested twice on one machine. The answer is a few lines long; the details come when you ask for them.
 
 It is made for people who want a fast answer after an edit, and for coding agents that run tests many times an hour, read every line of the output, and often work in several copies of the same project at once.
 
-## Thirty seconds
+## Why
 
-You change three files in a Gradle project and type `testwise test`:
+One real build, measured: 15 Gradle modules, Kotlin, 602 test classes.
+
+- A change to one module ran 135 of the 602 test classes in 162 s. The full run took 483 s.
+- A fresh copy of the same commit was served entirely from the stored results.
+- A six-change correctness check found no missed test. (A few timing-sensitive tests flip between runs on their own, in plain Gradle too, so a comparison of two runs needs a rerun before it is read.)
+
+The saving depends on where you change code. A change in a module that most others depend on reaches most tests, and then most of them run. That is the price of not missing one.
+
+## Install
+
+testwise is one program. Build it from source with a recent Rust toolchain:
+
+```
+git clone https://github.com/YogyaChugh/testwise
+cd testwise
+cargo build --release
+```
+
+The program is `target/release/testwise` (`testwise.exe` on Windows). Put it on your path. Prebuilt downloads will come from GitHub Releases once a release exists.
+
+You also need Java and Gradle for the projects you test. testwise uses your project's own `gradlew`.
+
+## Quick start
+
+Go into a Gradle project and run:
+
+```
+testwise test                    # run the tests your changes can affect
+testwise affected                # show which tests would run, and run nothing
+testwise test --since main       # take the changes from git diff against a ref
+testwise test --all              # run every test
+testwise why t3                  # why a test was picked (the id is in the answer)
+```
+
+You change three files and type `testwise test`:
 
 ```
 $ testwise test
@@ -21,23 +57,15 @@ more: testwise show r17 t3 | testwise why t3 | testwise log r17 t3
 
 The first answer is always short. If you want the stack trace, the output of one test, or the reason a test was picked, you ask for it by the id in the answer (`t3`). Nothing is run again to answer.
 
-## Install and run
-
-testwise is one program. You need a recent Rust toolchain to build it, and Java and Gradle for the projects you test (testwise uses your project's own `gradlew`).
-
-```
-cargo build --release
-```
-
-The program is `target/release/testwise` (`testwise.exe` on Windows). Put it on your path, go into a Gradle project, and run `testwise test`.
-
 The first run in a folder runs every test, because testwise has nothing to compare with yet. After that it compares your files with the state of the last run and picks from there.
 
 On first use testwise starts a small background process (the daemon). It keeps the queue and the result store for the whole machine, uses under 10 MB of memory while idle (7 MB measured), and stops by itself after thirty minutes without a request. `testwise stop` stops it now. `--no-daemon` does the work in the program you typed instead.
 
-## How it picks tests
+## How it decides what to run
 
 testwise reads the compiled classes of your build. For every test class it works out which project classes the test can reach: classes it names in its code, signatures and annotations, and the classes those use, followed across modules. When a source file changes, testwise finds the classes compiled from it and picks the tests that reach any of them.
+
+When it is not sure, it runs more, never less.
 
 | What changed | What runs |
 |---|---|
@@ -125,6 +153,17 @@ Gradle projects on the JVM, Kotlin and Java, with JUnit 4 or JUnit 5. The Gradle
 
 **Where is everything it stores?**
 In `~/.testwise` (or the folder named by `TESTWISE_HOME`). Delete the folder to forget everything.
+
+## Limits
+
+- Only Gradle builds are supported, with JUnit 4 or JUnit 5 and Kotlin or Java. Only JUnit XML result files are read.
+- The correctness check compared only the Gradle `test` tasks of the build above, not other test tasks, and did not run optional (heavy) tests. Six real changes is a small sample.
+- The class graph is coarse. A change in a low module picks most tests. testwise has no method-level reach.
+- Gradle's own build cache already makes a repeated plain run of unchanged modules fast, so against a warm Gradle the saving is smaller than against a cold full run.
+- A link that no compiled class shows is invisible: a class name built at run time, a `ServiceLoader` entry, a resource read by a path made at run time. Use `testwise.toml`, declared task inputs, or `--all` for these.
+- Compiling still takes time. A fresh copy answered from the store still had to compile its classes first (119 s on the build above).
+- Not built yet: the MCP server and running on another machine.
+- The build above was measured on a Windows laptop.
 
 ## License
 
