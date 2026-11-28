@@ -3,7 +3,7 @@
 use crate::results::{CaseResult, CaseStatus, ClassResult};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 const MAX_OUTPUT: usize = 20_000;
@@ -14,18 +14,13 @@ const MAX_OUTPUT: usize = 20_000;
 pub fn read_directory(dir: &Path, not_before: Option<SystemTime>) -> BTreeMap<String, ClassResult> {
     let mut results: BTreeMap<String, ClassResult> = BTreeMap::new();
     let Ok(entries) = fs::read_dir(dir) else { return results };
-    let mut files: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.file_name().map(|n| n.to_string_lossy()).is_some_and(|name| name.starts_with("TEST-") && name.ends_with(".xml")))
+        .collect();
     files.sort();
-    for path in files {
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        if !(name.starts_with("TEST-") && name.ends_with(".xml")) {
-            continue;
-        }
-        let written = fs::metadata(&path).and_then(|metadata| metadata.modified());
-        if not_before.is_some_and(|start| written.map_or(true, |written| written < start)) {
-            continue;
-        }
-        let Some(result) = fs::read_to_string(&path).ok().and_then(|text| parse(&text)) else { continue };
+    for result in read_all(&files, not_before, threads_for(files.len())).into_iter().flatten() {
         let (outer, label) = match result.test_class.split_once('$') {
             Some((outer, nested)) => (outer.to_string(), Some(nested.replace('$', " > "))),
             None => (result.test_class.clone(), None),
@@ -37,6 +32,34 @@ pub fn read_directory(dir: &Path, not_before: Option<SystemTime>) -> BTreeMap<St
         }
     }
     results
+}
+
+/// How many threads read the result files: one per processor, at most eight, and never more than there are files.
+fn threads_for(files: usize) -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8).min(files.max(1))
+}
+
+/// Reads and parses `files` on `threads` threads, in their order. On Windows the first open of a file that was just written
+/// can take several milliseconds (the virus scanner looks at it first): one file after another, 400 results took over three
+/// seconds to read. A file that cannot be read, or whose thread failed, has no result, so its class is never taken as passed.
+fn read_all(files: &[PathBuf], not_before: Option<SystemTime>, threads: usize) -> Vec<Option<ClassResult>> {
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let size = files.len().div_ceil(threads.max(1));
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = files.chunks(size).map(|part| (part.len(), scope.spawn(move || part.iter().map(|path| read_file(path, not_before)).collect::<Vec<_>>()))).collect();
+        parts.into_iter().flat_map(|(count, handle)| handle.join().unwrap_or_else(|_| vec![None; count])).collect()
+    })
+}
+
+/// One result file, if it was written at `not_before` or later and can be read.
+fn read_file(path: &Path, not_before: Option<SystemTime>) -> Option<ClassResult> {
+    let written = fs::metadata(path).and_then(|metadata| metadata.modified());
+    if not_before.is_some_and(|start| written.map_or(true, |written| written < start)) {
+        return None;
+    }
+    fs::read_to_string(path).ok().and_then(|text| parse(&text))
 }
 
 pub fn parse(xml: &str) -> Option<ClassResult> {
@@ -131,6 +154,32 @@ mod tests {
         assert_eq!(names, vec!["Inner > Deep > breaks()", "Inner > works()"]);
         assert!(outer.failed(), "a failure in a nested class fails the class around it");
         assert!(!results["sample.OtherTest"].failed());
+    }
+
+    #[test]
+    fn many_threads_read_the_same_results_in_the_same_order_as_one() {
+        let dir = std::env::temp_dir().join(format!("testwise-junit-threads-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut files = Vec::new();
+        for i in 0..53 {
+            let path = dir.join(format!("TEST-sample.Case{i:02}Test.xml"));
+            // Every tenth file is not XML: it must stay a missing result in its own place, not shift the others.
+            let text = if i % 10 == 3 { "not xml".to_string() } else { suite(&format!("sample.Case{i:02}Test"), "works()", i % 7 == 0) };
+            fs::write(&path, text).unwrap();
+            files.push(path);
+        }
+        let summary = |results: Vec<Option<ClassResult>>| -> Vec<Option<(String, bool)>> { results.into_iter().map(|r| r.map(|r| (r.test_class.clone(), r.failed()))).collect() };
+        let one = summary(read_all(&files, None, 1));
+        let many = summary(read_all(&files, None, 8));
+        let more_threads_than_files = summary(read_all(&files[..3], None, 8));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(one.len(), 53);
+        assert_eq!(one, many);
+        assert_eq!(&one[..3], &more_threads_than_files[..]);
+        assert_eq!(one[3], None, "a file that does not parse is no result");
+        assert_eq!(one[7], Some(("sample.Case07Test".to_string(), true)));
+        assert!(read_all(&[], None, 4).is_empty());
     }
 
     #[test]

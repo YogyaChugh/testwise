@@ -16,7 +16,24 @@ One real build, measured: 14 Gradle modules, Kotlin and Java, 602 test classes.
 - A fresh copy of the same commit was served entirely from the stored results.
 - A six-change correctness check found no missed test. (A few timing-sensitive tests flip between runs on their own, in plain Gradle too, so a comparison of two runs needs a rerun before it is read.)
 
-The saving depends on where you change code. A change in a module that most others depend on reaches most tests, and then most of them run. That is the price of not missing one.
+A second measurement, on a build of 14 tightly connected modules (about 630 test classes), replayed 11 real consecutive changes against plain full Gradle runs:
+
+- No real miss: every test whose result changed was picked. Five apparent misses were timing-sensitive tests that passed when rerun alone on the same code.
+- Little or no saving. Most changes reached 65% to 95% of the test classes, and then testwise can be slower than plain Gradle: 180 of 633 classes took 179 s against 306 s, but 600 of 636 took 493 s against 230 s.
+
+The saving depends on where you change code. It is largest when a change stays inside a leaf module, one that few others depend on. In a tightly connected build most changes reach most tests, and then most of them run. That is the price of not missing one.
+
+The first run in a fresh folder runs every test, since there is nothing to compare with yet (a second copy of a commit already tested on the machine is answered from the store).
+
+### Where the time goes
+
+When most tests run, testwise costs more than plain Gradle for three reasons:
+
+- **It reruns every test it picks.** Plain Gradle skips a test task whose declared inputs did not change, or takes its result from the build cache. testwise does not trust either for its answer: a file a test reads without declaring it, a link listed in `testwise.toml`, or a build that marks its tests as up to date would give a stale green. Its own store serves a stored pass only for exactly the same code, per test class.
+- **It compiles before it picks**, in a Gradle call of its own, because the picks come from the compiled classes. That is one more start of the build (1.6 s on a small build; more where configuring the build is slow).
+- **It reads every result file Gradle writes.** On Windows the first read of a file that was just written waits for the virus scanner (about 9 ms a file measured), so testwise reads and stores results on several threads.
+
+The per-class filter that tells Gradle which classes to run costs almost nothing: on a build of 400 test classes, a run with all 400 named took 6.9 to 7.6 s and a plain run 6.6 to 6.9 s. Every `testwise test --json` answer lists how long each step took (`timings`): `files`, `model`, `compile`, `index`, `select`, `fingerprint` and `store` before the tests, `gradle` for the run itself, and `results` and `record` after it.
 
 ## Install
 

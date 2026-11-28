@@ -30,6 +30,8 @@ pub struct TestSummary {
     pub missed_by_selection: Vec<String>,
     pub problem: Option<String>,
     pub full: bool,
+    /// How long each step took: testwise's own work (files, index, select, fingerprint, store, results, record) and Gradle's (model, compile, gradle).
+    pub timings: Vec<crate::results::Step>,
 }
 
 impl TestSummary {
@@ -65,6 +67,7 @@ pub fn summarize(record: &RunRecord) -> TestSummary {
         missed_by_selection: record.missed_by_selection.clone(),
         problem: record.problem.clone(),
         full: record.full,
+        timings: record.timings.clone(),
     }
 }
 
@@ -199,6 +202,7 @@ mod tests {
             outcomes,
             missed_by_selection: vec![],
             problem: None,
+            timings: vec![],
         }
     }
 

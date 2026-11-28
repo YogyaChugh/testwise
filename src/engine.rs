@@ -8,7 +8,7 @@ use crate::index::{DependencyIndex, TestClass};
 use crate::model::ProjectModel;
 use crate::protocol::{Answer, Request};
 use crate::queue::{QueueStatus, Scheduler, Superseded};
-use crate::results::{CaseResult, ClassOutcome, RunRecord};
+use crate::results::{CaseResult, ClassOutcome, RunRecord, Stopwatch};
 use crate::runner;
 use crate::select::{Reason, Selection, Selector};
 use crate::state::{FileState, ProjectState};
@@ -52,6 +52,8 @@ struct Plan {
     files: BTreeMap<String, FileState>,
     /// True when the changes were measured against the last run, so a finished run may become the new baseline.
     updates_snapshot: bool,
+    /// The steps so far: files, model, compile, index.
+    clock: Stopwatch,
 }
 
 impl Engine {
@@ -122,7 +124,7 @@ impl Engine {
             Ok(config) => config,
             Err(message) => return Answer::failed(message),
         };
-        let plan = match self.prepare(root, &state, config, request) {
+        let mut plan = match self.prepare(root, &state, config, request) {
             Ok(plan) => plan,
             Err(Stop::DoesNotCompile { problem, changed }) => return self.failed_run(&state, problem, changed, started),
             Err(Stop::Other(message)) => return Answer::failed(message),
@@ -132,9 +134,12 @@ impl Engine {
         let previous_inline = state.inline_files();
         let selector = Selector::new(&plan.model, &plan.index, &plan.config, &previous_inline);
         let selection = self.pick(&plan, &selector, full, scheduled_full);
+        let mut clock = std::mem::take(&mut plan.clock);
+        clock.lap("select");
         let fingerprinter = Fingerprinter::new(&plan.model, &plan.index, &plan.config, &request.properties).with_hash_cache(self.home.file_hashes());
         let fingerprints: BTreeMap<String, String> = plan.index.tests.iter().map(|t| (t.name.clone(), fingerprinter.fingerprint(t))).collect();
         fingerprinter.save_hash_cache();
+        clock.lap("fingerprint");
 
         let mut reasons = selection.picked;
         for test in &plan.index.tests {
@@ -144,7 +149,7 @@ impl Engine {
             }
         }
         let picked: Vec<TestClass> = plan.index.tests.iter().filter(|t| reasons.contains_key(&t.name)).cloned().collect();
-        let outcomes = match self.execute(&plan, &picked, &fingerprints, &reasons, !full) {
+        let outcomes = match self.execute(&plan, &picked, &fingerprints, &reasons, !full, &mut clock) {
             Ok(outcomes) => outcomes,
             Err(message) => return Answer::failed(message),
         };
@@ -164,9 +169,9 @@ impl Engine {
             outcomes,
             missed_by_selection: missed,
             problem: None,
+            timings: Vec::new(),
         };
-        state.save_run(&record);
-        state.save_selection(&reasons);
+        let mut record = record;
         let flaky: Vec<String> = record
             .outcomes
             .iter()
@@ -174,6 +179,7 @@ impl Engine {
             .flat_map(|o| o.result.flaky_cases.iter().map(|case| format!("{} > {}", o.result.test_class, case)))
             .collect();
         state.note_flaky(&flaky, &run_id);
+        state.save_selection(&reasons);
         state.save_inline_files(&plan.index.inline_files);
         if plan.updates_snapshot {
             state.save_snapshot(&plan.files);
@@ -181,6 +187,10 @@ impl Engine {
                 state.save_full_snapshot(&plan.files);
             }
         }
+        clock.lap("record");
+        record.timings = clock.steps;
+        record.duration_ms = started.elapsed().as_millis() as u64;
+        state.save_run(&record);
         let summary = summary::summarize(&record);
         Answer { text: summary::render(&summary), data: serde_json::to_value(&summary).unwrap_or_default(), ok: summary.all_clear() }
     }
@@ -200,6 +210,7 @@ impl Engine {
             outcomes: Vec::new(),
             missed_by_selection: Vec::new(),
             problem: Some(problem),
+            timings: Vec::new(),
         };
         state.save_run(&record);
         let summary = summary::summarize(&record);
@@ -214,6 +225,7 @@ impl Engine {
         fingerprints: &BTreeMap<String, String>,
         reasons: &BTreeMap<String, Vec<Reason>>,
         use_store: bool,
+        clock: &mut Stopwatch,
     ) -> Result<Vec<ClassOutcome>, String> {
         let mut outcomes: BTreeMap<String, ClassOutcome> = BTreeMap::new();
         let mut to_run: Vec<TestClass> = Vec::new();
@@ -243,11 +255,13 @@ impl Engine {
                 None => own.push(test.clone()),
             }
         }
+        clock.lap("store");
         let results = runner::run_with_retry(&plan.gradle, &plan.model, &own)?;
+        clock.lap("gradle");
+        self.store.put_all(&own.iter().map(|test| (fingerprints[&test.name].as_str(), &results[&test.name])).collect::<Vec<_>>());
         for test in &own {
             let fingerprint = &fingerprints[&test.name];
             let result = results[&test.name].clone();
-            self.store.put(fingerprint, &result);
             unfinished.fingerprints.retain(|f| f != fingerprint);
             self.scheduler.complete(fingerprint, Some(result.clone()));
             outcomes.insert(test.name.clone(), ClassOutcome { result, fingerprint: fingerprint.clone(), served: false, reasons: reasons[&test.name].clone() });
@@ -268,6 +282,7 @@ impl Engine {
             self.store.put(&fingerprints[&name], &result);
             outcomes.insert(name.clone(), ClassOutcome { result, fingerprint: fingerprints[&name].clone(), served: false, reasons: reasons[&name].clone() });
         }
+        clock.lap("results");
         Ok(picked.iter().map(|t| outcomes.remove(&t.name).expect("every picked test has an outcome")).collect())
     }
 
@@ -382,6 +397,7 @@ impl Engine {
             outcomes,
             missed_by_selection: misses.iter().map(|m| m.test.clone()).collect(),
             problem: None,
+            timings: plan.clock.steps.clone(),
         };
         state.save_run(&record);
         state.save_selection(&selection.picked);
@@ -500,6 +516,7 @@ impl Engine {
 
     /// Reads the model, compiles, indexes and works out which files changed.
     fn prepare(&self, root: &Path, state: &ProjectState, config: ProjectConfig, request: &Request) -> Result<Plan, Stop> {
+        let mut clock = Stopwatch::default();
         let gradle = Gradle::new(root, &self.home, &request.properties);
         let all_files = walk_project(root);
         let files = state.current_files(&all_files);
@@ -511,6 +528,7 @@ impl Engine {
             .chain(config.build_files.iter().map(|file| format!("build-file {file} {}", crate::util::sha256_file(&root.join(file)))))
             .collect();
         let build_hash = state.build_files_hash(&all_files, &model_inputs);
+        clock.lap("files");
         let model = match state.cached_model(&build_hash) {
             Some(model) => model,
             None => {
@@ -519,14 +537,17 @@ impl Engine {
                 model
             }
         };
+        clock.lap("model");
         let compiled = gradle.compile()?;
+        clock.lap("compile");
         let explicit = explicit_changes(root, request)?;
         let changed = explicit.clone().or_else(|| state.changed_since(&files));
         if !compiled.succeeded {
             return Err(Stop::DoesNotCompile { problem: compile_problem(&compiled.output), changed });
         }
         let index = DependencyIndex::build(&model, Some(&state.class_cache()));
-        Ok(Plan { gradle, model, index, config, changed, files, updates_snapshot: explicit.is_none() })
+        clock.lap("index");
+        Ok(Plan { gradle, model, index, config, changed, files, updates_snapshot: explicit.is_none(), clock })
     }
 
     fn pick(&self, plan: &Plan, selector: &Selector, full: bool, scheduled_full: bool) -> Selection {

@@ -220,8 +220,14 @@ fn a_run_of_every_class_does_not_put_them_on_the_command_line() {
     // A build with hundreds of test classes would overflow the command line of a batch file on Windows, so the classes to run
     // go to Gradle in a file that the init script reads.
     let fixture = Fixture::new();
-    let (text, code) = fixture.testwise(&["test", "--all", "--no-daemon"]);
-    assert_eq!(code, 0, "{text}");
+    let (json, code) = fixture.testwise(&["test", "--all", "--no-daemon", "--json"]);
+    assert_eq!(code, 0, "{json}");
+    // The answer says how long each step took, so the cost of testwise's own work can be told from Gradle's.
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap_or_else(|e| panic!("{e}:\n{json}"));
+    let steps: Vec<&str> = value["timings"].as_array().unwrap().iter().map(|step| step["step"].as_str().unwrap()).collect();
+    assert_eq!(steps, vec!["files", "model", "compile", "index", "select", "fingerprint", "store", "gradle", "results", "record"], "{json}");
+    let total: u64 = value["timings"].as_array().unwrap().iter().map(|step| step["ms"].as_u64().unwrap()).sum();
+    assert!(total <= value["duration_ms"].as_u64().unwrap(), "the steps fit in the run: {json}");
     let selection = std::fs::read_to_string(
         std::fs::read_dir(fixture.home.dir.join("projects")).unwrap().flatten().next().unwrap().path().join("selection.txt"),
     )

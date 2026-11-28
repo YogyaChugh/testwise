@@ -82,6 +82,37 @@ pub struct RunRecord {
     /// Set when nothing ran, for example because the build did not compile.
     #[serde(default)]
     pub problem: Option<String>,
+    /// How long each step of the run took, in order, so the cost of testwise's own work can be told from Gradle's.
+    #[serde(default)]
+    pub timings: Vec<Step>,
+}
+
+/// One step of a run and how long it took.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    pub step: String,
+    pub ms: u64,
+}
+
+/// Times the steps of a run one after another.
+pub struct Stopwatch {
+    started: std::time::Instant,
+    pub steps: Vec<Step>,
+}
+
+impl Default for Stopwatch {
+    fn default() -> Self {
+        Stopwatch { started: std::time::Instant::now(), steps: Vec::new() }
+    }
+}
+
+impl Stopwatch {
+    /// Ends the current step under `name` and starts the next one.
+    pub fn lap(&mut self, name: &str) {
+        let now = std::time::Instant::now();
+        self.steps.push(Step { step: name.to_string(), ms: now.duration_since(self.started).as_millis() as u64 });
+        self.started = now;
+    }
 }
 
 /// One case with its number: t1, t2, ... in a fixed order, so a number always means the same case within a run.

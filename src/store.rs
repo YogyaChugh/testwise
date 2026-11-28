@@ -24,6 +24,20 @@ impl ResultStore {
         let _ = write_atomic(&self.file_for(fingerprint), text.as_bytes());
     }
 
+    /// `put` for many results, on several threads: on Windows each new file waits for the virus scanner, and one after
+    /// another a few hundred results took more than a second.
+    pub fn put_all(&self, results: &[(&str, &ClassResult)]) {
+        if results.is_empty() {
+            return;
+        }
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8).min(results.len());
+        std::thread::scope(|scope| {
+            for part in results.chunks(results.len().div_ceil(threads)) {
+                scope.spawn(move || part.iter().for_each(|(fingerprint, result)| self.put(fingerprint, result)));
+            }
+        });
+    }
+
     pub fn count(&self) -> usize {
         self.stored().len()
     }
@@ -59,6 +73,26 @@ mod tests {
         store.put("abcdef", &result);
         assert_eq!(store.get("abcdef").unwrap().test_class, "a.B");
         assert_eq!(store.count(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn many_results_put_at_once_all_come_back() {
+        let dir = std::env::temp_dir().join(format!("testwise-store-many-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = ResultStore::new(dir.clone());
+        let results: Vec<(String, ClassResult)> = (0..37)
+            .map(|i| {
+                let case = CaseResult { name: "c".into(), status: CaseStatus::Passed, time_ms: 1, message: None, stack: None, output: String::new() };
+                (format!("{i:02}fingerprint"), ClassResult { test_class: format!("a.T{i}"), cases: vec![case], flaky_cases: vec![] })
+            })
+            .collect();
+        store.put_all(&results.iter().map(|(f, r)| (f.as_str(), r)).collect::<Vec<_>>());
+        assert_eq!(store.count(), 37);
+        for (fingerprint, result) in &results {
+            assert_eq!(store.get(fingerprint).unwrap().test_class, result.test_class);
+        }
+        store.put_all(&[]);
         let _ = fs::remove_dir_all(dir);
     }
 }
