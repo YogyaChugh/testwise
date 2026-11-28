@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" alt="testwise logo: a wise owl peeking over a checklist" width="160"></p>
+
 # testwise
 
 Run only the tests your change can affect, for Gradle builds (Kotlin and Java).

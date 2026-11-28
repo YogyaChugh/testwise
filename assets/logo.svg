@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256" role="img" aria-label="testwise: a wise owl peeking over a checklist">
+  <title>testwise</title>
+  <!-- feather tufts -->
+  <path d="M13.5 27 C12 21, 10.5 15, 12.5 10.5 C16 13.5, 19.5 17, 22 21 Z" fill="#ff8a3d"/>
+  <path d="M50.5 27 C52 21, 53.5 15, 51.5 10.5 C48 13.5, 44.5 17, 42 21 Z" fill="#ff8a3d"/>
+  <path d="M14.5 21 C14 17.5, 13.8 15, 14.5 13.5 M49.5 21 C50 17.5, 50.2 15, 49.5 13.5" fill="none" stroke="#c25e1a" stroke-width="1.8" stroke-linecap="round"/>
+  <!-- the checklist, one item ticked -->
+  <rect x="10" y="30" width="44" height="30" rx="5" fill="#ffffff" stroke="#2a1d12" stroke-width="2.4"/>
+  <path d="M17 39 l3 3 l6 -6" fill="none" stroke="#1fae6a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M30 40 h16" stroke="#2a1d12" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M18 50 h4 M30 50 h16" stroke="#d6c5b3" stroke-width="2.4" stroke-linecap="round"/>
+  <!-- head, eyes, beak, wings -->
+  <path d="M12 32 C12 14, 52 14, 52 32 Z" fill="#ff8a3d"/>
+  <circle cx="23.5" cy="23" r="7" fill="#ffffff" stroke="#2a1d12" stroke-width="2.4"/>
+  <circle cx="40.5" cy="23" r="7" fill="#ffffff" stroke="#2a1d12" stroke-width="2.4"/>
+  <circle cx="25" cy="25" r="3" fill="#2a1d12"/>
+  <circle cx="42" cy="25" r="3" fill="#2a1d12"/>
+  <circle cx="26" cy="24" r="1" fill="#ffffff"/>
+  <circle cx="43" cy="24" r="1" fill="#ffffff"/>
+  <path d="M30 26 L32 29.5 L34 26 Z" fill="#ffc23d"/>
+  <path d="M13 31 h7 M44 31 h7" stroke="#c25e1a" stroke-width="3.4" stroke-linecap="round"/>
+</svg>
