@@ -88,7 +88,8 @@ The fingerprint of a test class is a hash of:
 - the bytes of every class it reaches,
 - the resource files of the modules it reaches,
 - the inputs its test task declares,
-- the JDK version, the test task's JVM arguments and system properties, and the test framework version.
+- the JDK version, the test task's JVM arguments and system properties, and the test framework version,
+- the contents (sha256) of every file on the test task's classpath that the build does not make itself, under its file name. The project's own jars are left out: their classes are already counted, and they may not be built yet. A hash is remembered by path, size and modification time (`~/.testwise/file-hashes.json`), and a file changed in the last few seconds is read again next time, since its time may not have moved.
 
 Passed results are stored. Failed results are stored too but always marked, and a failed test is retried once automatically: if it passes the second time it is reported as **flaky**, not as passed, and remembered as flaky.
 

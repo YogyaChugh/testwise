@@ -39,7 +39,11 @@ pub struct TestTask {
     pub path: String,
     pub framework: String,
     pub test_classes_dirs: Vec<String>,
+    /// The names of the files on the classpath (the project's own jars included).
     pub classpath_jars: Vec<String>,
+    /// The files on the classpath that the build does not make: jars from the Gradle cache, local jars. A file keeps its
+    /// name when its contents change (a `-SNAPSHOT`, a jar replaced in place), so the fingerprint holds their contents.
+    pub classpath_files: Vec<String>,
     pub input_files: Vec<String>,
     /// The files and folders the task declared as inputs, as written (`inputFiles` lists what was in them when the model was read;
     /// a file added later is under a root but not in that list).

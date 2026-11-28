@@ -129,4 +129,10 @@ fn the_model_is_the_same_before_and_after_the_build_has_run() {
     let classpath = |model: &testwise::model::ProjectModel, module: &str| model.module(module).unwrap().test_tasks[0].classpath_jars.clone();
     assert_eq!(classpath(&before, ":app"), classpath(&after, ":app"));
     assert!(classpath(&before, ":app").contains(&"core.jar".to_string()), "the jar of a project dependency, built or not");
+
+    // The libraries whose contents go into the fingerprint: the same list before and after, and never a jar the build makes.
+    let libraries = |model: &testwise::model::ProjectModel, module: &str| model.module(module).unwrap().test_tasks[0].classpath_files.clone();
+    assert_eq!(libraries(&before, ":app"), libraries(&after, ":app"));
+    assert!(libraries(&before, ":app").iter().any(|file| file.ends_with(".jar") && file.contains("junit-jupiter-api")), "{:?}", libraries(&before, ":app"));
+    assert!(!libraries(&before, ":app").iter().any(|file| file.ends_with("/core.jar") || file.ends_with("/base.jar")), "{:?}", libraries(&before, ":app"));
 }

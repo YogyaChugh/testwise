@@ -34,6 +34,11 @@ impl Home {
         self.dir.join("init").join("model.init.gradle")
     }
 
+    /// The contents hashes of library files, by path, size and time, shared by every project folder.
+    pub fn file_hashes(&self) -> PathBuf {
+        self.dir.join("file-hashes.json")
+    }
+
     pub fn config_file(&self) -> PathBuf {
         self.dir.join("config.toml")
     }

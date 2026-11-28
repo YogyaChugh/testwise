@@ -105,7 +105,9 @@ And `testwise test --all` runs every test. With `every = 20` testwise does that 
 
 ## How results are remembered
 
-Every test class gets a fingerprint: a hash of its own class, every class it reaches, the resource files of the modules it reaches, the inputs its test task declares, the JDK, the JVM arguments and the test framework version. No path from your machine goes into it.
+Every test class gets a fingerprint: a hash of its own class, every class it reaches, the resource files of the modules it reaches, the inputs its test task declares, the contents of every library jar on its classpath, the JDK, the JVM arguments and the test framework version. No path from your machine goes into it.
+
+A library is fingerprinted by its contents, not its name, so a `-SNAPSHOT` dependency or a local jar that is replaced under the same name runs its tests again. Each jar is read once and its hash remembered by path, size and modification time in `~/.testwise/file-hashes.json`, so a run does not read every library again.
 
 A pass is stored under its fingerprint in `~/.testwise/store/`, which every checkout on the machine shares. Ask again with the same code from any folder and the answer comes from the store. Failures are stored too, but a stored failure is never trusted: it runs again. A failed test is retried once; if it passes the second time, it is reported as flaky, not as passed, and remembered (`testwise flaky`).
 

@@ -130,8 +130,9 @@ impl Engine {
         let previous_inline = state.inline_files();
         let selector = Selector::new(&plan.model, &plan.index, &plan.config, &previous_inline);
         let selection = self.pick(&plan, &selector, full, scheduled_full);
-        let fingerprinter = Fingerprinter::new(&plan.model, &plan.index, &plan.config, &request.properties);
+        let fingerprinter = Fingerprinter::new(&plan.model, &plan.index, &plan.config, &request.properties).with_hash_cache(self.home.file_hashes());
         let fingerprints: BTreeMap<String, String> = plan.index.tests.iter().map(|t| (t.name.clone(), fingerprinter.fingerprint(t))).collect();
+        fingerprinter.save_hash_cache();
 
         let mut reasons = selection.picked;
         for test in &plan.index.tests {
@@ -281,7 +282,7 @@ impl Engine {
         let previous_inline = state.inline_files();
         let selector = Selector::new(&plan.model, &plan.index, &plan.config, &previous_inline);
         let selection = self.pick(&plan, &selector, request.all, false);
-        let fingerprinter = Fingerprinter::new(&plan.model, &plan.index, &plan.config, &request.properties);
+        let fingerprinter = Fingerprinter::new(&plan.model, &plan.index, &plan.config, &request.properties).with_hash_cache(self.home.file_hashes());
         let mut picked = Vec::new();
         let mut all_reasons = BTreeMap::new();
         for test in &plan.index.tests {
@@ -292,6 +293,7 @@ impl Engine {
                 all_reasons.insert(test.name.clone(), reasons);
             }
         }
+        fingerprinter.save_hash_cache();
         state.save_selection(&all_reasons);
         let summary = AffectedSummary { changed_files: plan.changed.as_ref().map(Vec::len), total_classes: plan.index.tests.len(), skipped_classes: plan.index.tests.len() - picked.len(), picked };
         Answer::ok(summary::render_affected(&summary), &summary)

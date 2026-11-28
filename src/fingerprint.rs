@@ -2,6 +2,7 @@
 //! folder on the machine. No absolute path of the project goes into it.
 
 use crate::config::ProjectConfig;
+use crate::file_hashes::FileHashes;
 use crate::index::{DependencyIndex, TestClass};
 use crate::model::ProjectModel;
 use crate::util::{relative_to, sha256_file, sha256_hex, walk_all};
@@ -16,16 +17,29 @@ pub struct Fingerprinter<'a> {
     /// The Gradle properties of the request: `-Pheavy` can make a class run tests that it skips without it.
     properties: &'a [String],
     file_hashes: RefCell<BTreeMap<String, String>>,
+    /// The hashes of the library files on the classpaths, remembered between runs.
+    library_hashes: FileHashes,
 }
 
 impl<'a> Fingerprinter<'a> {
     pub fn new(model: &'a ProjectModel, index: &'a DependencyIndex, config: &'a ProjectConfig, properties: &'a [String]) -> Fingerprinter<'a> {
-        Fingerprinter { model, index, config, properties, file_hashes: RefCell::new(BTreeMap::new()) }
+        Fingerprinter { model, index, config, properties, file_hashes: RefCell::new(BTreeMap::new()), library_hashes: FileHashes::in_memory() }
+    }
+
+    /// Remembers the hashes of library files in `file` between runs, so the jars on a classpath are read only when they change.
+    pub fn with_hash_cache(mut self, file: std::path::PathBuf) -> Fingerprinter<'a> {
+        self.library_hashes = FileHashes::load(file);
+        self
+    }
+
+    /// Writes the library hashes learned by this run to the cache file, if there is one.
+    pub fn save_hash_cache(&self) {
+        self.library_hashes.save();
     }
 
     pub fn fingerprint(&self, test: &TestClass) -> String {
         let reach: Vec<String> = self.index.reach(&test.name.replace('.', "/")).into_keys().collect();
-        let mut parts = vec!["testwise-fingerprint-1".to_string()];
+        let mut parts = vec!["testwise-fingerprint-2".to_string()];
         parts.extend(reach.iter().map(|name| format!("class {name} {}", self.index.classes[name].info.hash)));
         parts.extend(self.resource_parts(test, &reach));
         parts.extend(self.edge_parts(test));
@@ -85,6 +99,14 @@ impl<'a> Fingerprinter<'a> {
             format!("jvmArgs {}", task.jvm_args.iter().map(|a| self.normalize(a)).collect::<Vec<_>>().join(" ")),
         ];
         parts.extend(task.system_properties.iter().map(|(key, value)| format!("property {key}={}", self.normalize(value))));
+        // The contents of each library, under its file name only: the path differs from one checkout or machine to another.
+        let mut libraries: Vec<String> = task
+            .classpath_files
+            .iter()
+            .map(|file| format!("library {} {}", file.rsplit('/').next().unwrap_or(file), self.library_hashes.hash(file)))
+            .collect();
+        libraries.sort();
+        parts.extend(libraries);
         parts
     }
 

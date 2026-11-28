@@ -42,6 +42,16 @@ void writeModel(g) {
     }
     def n = { File f -> f.absolutePath.replace(File.separator, '/') }
     def jdk = System.getProperty('java.version')
+    // The archives the build makes itself, such as a project's own jar. Their classes and resources are in the fingerprint
+    // already, and the file may not be built yet. If they cannot be listed, every classpath file is hashed: more runs, never fewer.
+    def built = [] as Set
+    try {
+        g.rootProject.allprojects.each { pr ->
+            pr.tasks.withType(org.gradle.api.tasks.bundling.AbstractArchiveTask).each { built << it.archiveFile.get().asFile }
+        }
+    } catch (Throwable ignored) {
+        built.clear()
+    }
     def modules = g.rootProject.allprojects.collect { p ->
         def sourceSets = []
         def testTasks = []
@@ -71,7 +81,10 @@ void writeModel(g) {
         }
         p.tasks.withType(Test).each { t ->
             // A project's own jar is on the classpath before the build has made it, so the list must not depend on the file existing.
-            def jars = t.classpath.files.findAll { it.isFile() || it.name.endsWith('.jar') }.collect { it.name }.sort()
+            def classpathFiles = t.classpath.files.findAll { it.isFile() || it.name.endsWith('.jar') }
+            def jars = classpathFiles.collect { it.name }.sort()
+            // A library listed by path, so its contents can be hashed. A jar that is not there yet is listed too: when it appears, it counts.
+            def libraries = classpathFiles.findAll { !built.contains(it) }.collect { n(it) }.sort()
             def classDirs = t.testClassesDirs.files
             def declared = (t.inputs.files.files - t.classpath.files).findAll { f ->
                 !classDirs.any { dir -> f.toPath().startsWith(dir.toPath()) }
@@ -90,6 +103,7 @@ void writeModel(g) {
                 framework      : t.options.class.simpleName.replaceAll('_Decorated$', ''),
                 testClassesDirs: t.testClassesDirs.files.collect { n(it) }.sort(),
                 classpathJars  : jars,
+                classpathFiles : libraries,
                 inputFiles     : declared.findAll { it.exists() }.collect { n(it) }.sort(),
                 inputRoots     : roots.collect { n(it) }.sort(),
                 jvmArgs        : (t.jvmArgs ?: []).collect { it.toString() },

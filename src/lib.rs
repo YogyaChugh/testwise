@@ -6,6 +6,7 @@ pub mod client;
 pub mod config;
 pub mod daemon;
 pub mod engine;
+pub mod file_hashes;
 pub mod fingerprint;
 pub mod gradle;
 pub mod home;
