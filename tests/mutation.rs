@@ -89,7 +89,7 @@ fn every_failing_test_was_picked() {
         // The picked tests alone must fail the same way.
         let picked: Vec<_> = index.tests.iter().filter(|t| selection.picked.contains_key(&t.name)).cloned().collect();
         let started = Instant::now();
-        let results = runner::run(&gradle, &model, &picked).unwrap();
+        let results = runner::run(&gradle, &model, &picked, &index.tests).unwrap();
         let picked_seconds = started.elapsed().as_secs_f64();
         let failed_when_picked: BTreeSet<String> = results.values().filter(|r| r.failed()).map(|r| r.test_class.clone()).collect();
         let failed_picked_part: BTreeSet<String> = failed.iter().filter(|c| selection.picked.contains_key(*c)).cloned().collect();

@@ -21,11 +21,23 @@ pub struct ClassInfo {
     pub has_test_methods: bool,
     /// A non-private `static final` field with a constant value: other classes copy that value into their own code.
     pub declares_constant: bool,
+    /// The names of those fields.
+    #[serde(default)]
+    pub constants: Vec<String>,
     /// Names of inline functions this class called, from the `$i$f$name` local variables Kotlin leaves behind.
     pub inline_calls: Vec<String>,
     /// The calls this class makes that can reach classes no class file names: `Class.forName`, `ServiceLoader.load`, ...
     #[serde(default)]
     pub dynamic_loading: Vec<String>,
+    /// The JUnit `@Tag` values on the class and its methods (also inside `@Tags`, or on an annotation class: its meta-tags).
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// The internal names of the annotations on the class and its methods. One of them may carry tags of its own.
+    #[serde(default)]
+    pub annotations: Vec<String>,
+    /// The interfaces the class implements, by internal name. JUnit gives a class the tags of its interfaces.
+    #[serde(default)]
+    pub interfaces: Vec<String>,
 }
 
 const TEST_ANNOTATIONS: [&str; 6] = [
@@ -115,23 +127,27 @@ pub fn parse(bytes: &[u8]) -> Result<ClassInfo, String> {
     let super_class = reader.u2()?;
     let name = pool.class_name(this_class).ok_or("class has no name")?.to_string();
     let super_name = if super_class == 0 { None } else { pool.class_name(super_class).map(str::to_string) };
-    let interfaces = reader.u2()?;
-    reader.skip(interfaces as usize * 2)?;
+    let mut interfaces = Vec::new();
+    for _ in 0..reader.u2()? {
+        interfaces.extend(pool.class_name(reader.u2()?).map(str::to_string));
+    }
 
-    let mut declares_constant = false;
+    let mut constants = Vec::new();
     for _ in 0..reader.u2()? {
         let field_access = reader.u2()?;
-        reader.skip(4)?; // name and descriptor
+        let field_name = reader.u2()?;
+        reader.skip(2)?; // descriptor
         for _ in 0..reader.u2()? {
             let attribute = attribute_header(&mut reader, &pool)?;
             if attribute.name == "ConstantValue" && field_access & ACC_STATIC != 0 && field_access & ACC_FINAL != 0 && field_access & ACC_PRIVATE == 0 {
-                declares_constant = true;
+                constants.push(pool.utf8(field_name).unwrap_or("?").to_string());
             }
             reader.skip(attribute.length)?;
         }
     }
 
     let mut has_test_methods = false;
+    let mut annotations = Annotations::default();
     let mut inline_calls = BTreeSet::new();
     for _ in 0..reader.u2()? {
         reader.skip(6)?; // access, name, descriptor
@@ -139,7 +155,12 @@ pub fn parse(bytes: &[u8]) -> Result<ClassInfo, String> {
             let attribute = attribute_header(&mut reader, &pool)?;
             let body = reader.take(attribute.length)?;
             match attribute.name.as_str() {
-                "RuntimeVisibleAnnotations" => has_test_methods |= has_test_annotation(body, &pool)?,
+                "RuntimeVisibleAnnotations" => {
+                    let mut on_method = Annotations::default();
+                    read_annotations(body, &pool, &mut on_method)?;
+                    has_test_methods |= on_method.types.iter().any(|name| TEST_ANNOTATIONS.contains(&format!("L{name};").as_str()));
+                    annotations.add(on_method);
+                }
                 "Code" => inline_calls.extend(inline_markers(body, &pool)?),
                 _ => {}
             }
@@ -152,6 +173,9 @@ pub fn parse(bytes: &[u8]) -> Result<ClassInfo, String> {
         let body = reader.take(attribute.length)?;
         if attribute.name == "SourceFile" && body.len() >= 2 {
             source_file = pool.utf8(u16::from_be_bytes([body[0], body[1]])).map(str::to_string);
+        }
+        if attribute.name == "RuntimeVisibleAnnotations" {
+            read_annotations(body, &pool, &mut annotations)?;
         }
     }
 
@@ -166,9 +190,13 @@ pub fn parse(bytes: &[u8]) -> Result<ClassInfo, String> {
         is_abstract: access & ACC_ABSTRACT != 0,
         refs: refs.into_iter().collect(),
         has_test_methods,
-        declares_constant,
+        declares_constant: !constants.is_empty(),
+        constants,
         inline_calls: inline_calls.into_iter().collect(),
         dynamic_loading,
+        tags: annotations.tags.into_iter().collect(),
+        annotations: annotations.types.into_iter().collect(),
+        interfaces,
     })
 }
 
@@ -279,40 +307,59 @@ fn inline_markers(code: &[u8], pool: &Pool) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-fn has_test_annotation(body: &[u8], pool: &Pool) -> Result<bool, String> {
-    let mut reader = Reader { data: body, pos: 0 };
-    let mut found = false;
-    for _ in 0..reader.u2()? {
-        let type_index = reader.u2()?;
-        if pool.utf8(type_index).is_some_and(|descriptor| TEST_ANNOTATIONS.contains(&descriptor)) {
-            found = true;
-        }
-        for _ in 0..reader.u2()? {
-            reader.skip(2)?; // element name
-            skip_element_value(&mut reader)?;
-        }
-    }
-    Ok(found)
+/// The annotations found on a class or its methods: their types, and the values of every JUnit `@Tag` among them.
+#[derive(Default)]
+struct Annotations {
+    types: BTreeSet<String>,
+    tags: BTreeSet<String>,
 }
 
-fn skip_element_value(reader: &mut Reader) -> Result<(), String> {
-    match reader.u1()? {
-        b'e' => reader.skip(4),
-        b'@' => {
-            reader.skip(2)?;
-            for _ in 0..reader.u2()? {
-                reader.skip(2)?;
-                skip_element_value(reader)?;
-            }
-            Ok(())
+impl Annotations {
+    fn add(&mut self, other: Annotations) {
+        self.types.extend(other.types);
+        self.tags.extend(other.tags);
+    }
+}
+
+const TAG: &str = "org/junit/jupiter/api/Tag";
+
+/// Reads a `RuntimeVisibleAnnotations` attribute.
+fn read_annotations(body: &[u8], pool: &Pool, found: &mut Annotations) -> Result<(), String> {
+    let mut reader = Reader { data: body, pos: 0 };
+    for _ in 0..reader.u2()? {
+        let name = read_annotation(&mut reader, pool, found)?;
+        found.types.insert(name);
+    }
+    Ok(())
+}
+
+/// One annotation (its type and its elements); a `@Tag` anywhere inside, as in `@Tags({@Tag("a"), @Tag("b")})`, is noted.
+fn read_annotation(reader: &mut Reader, pool: &Pool, found: &mut Annotations) -> Result<String, String> {
+    let descriptor = pool.utf8(reader.u2()?).unwrap_or("");
+    let name = descriptor.strip_prefix('L').and_then(|d| d.strip_suffix(';')).unwrap_or(descriptor).to_string();
+    for _ in 0..reader.u2()? {
+        let element = pool.utf8(reader.u2()?).unwrap_or("");
+        let text = read_element_value(reader, pool, found)?;
+        if name == TAG && element == "value" {
+            found.tags.extend(text.map(|tag| tag.trim().to_string()));
         }
+    }
+    Ok(name)
+}
+
+/// An element value; the text of a string constant is returned, anything else is read past.
+fn read_element_value(reader: &mut Reader, pool: &Pool, found: &mut Annotations) -> Result<Option<String>, String> {
+    match reader.u1()? {
+        b's' => Ok(pool.utf8(reader.u2()?).map(str::to_string)),
+        b'e' => reader.skip(4).map(|_| None),
+        b'@' => read_annotation(reader, pool, found).map(|_| None),
         b'[' => {
             for _ in 0..reader.u2()? {
-                skip_element_value(reader)?;
+                read_element_value(reader, pool, found)?;
             }
-            Ok(())
+            Ok(None)
         }
-        _ => reader.skip(2),
+        _ => reader.skip(2).map(|_| None),
     }
 }
 
@@ -404,6 +451,67 @@ mod tests {
         assert_eq!(dynamic_call("java/lang/invoke/StringConcatFactory", "makeConcatWithConstants", "(Ljava/lang/invoke/MethodHandles$Lookup;)V"), None);
         assert_eq!(dynamic_call("java/lang/Class", "getName", "()Ljava/lang/String;"), None);
         assert_eq!(dynamic_call("sample/Cache", "loadClass", "(I)V"), None);
+    }
+
+    /// A class file with the given annotations on the class, built by hand: no compiler is needed to read one.
+    fn class_with_annotations(annotations: &[(&str, &[&str])]) -> Vec<u8> {
+        let mut pool: Vec<Vec<u8>> = Vec::new();
+        let utf8 = |pool: &mut Vec<Vec<u8>>, text: &str| -> u16 {
+            let mut entry = vec![1u8];
+            entry.extend((text.len() as u16).to_be_bytes());
+            entry.extend(text.as_bytes());
+            pool.push(entry);
+            pool.len() as u16
+        };
+        let this_name = utf8(&mut pool, "p/Tagged");
+        pool.push(vec![7, (this_name >> 8) as u8, this_name as u8]);
+        let this_class = pool.len() as u16;
+        let attribute_name = utf8(&mut pool, "RuntimeVisibleAnnotations");
+        let value = utf8(&mut pool, "value");
+        let mut body = (annotations.len() as u16).to_be_bytes().to_vec();
+        for (kind, tags) in annotations {
+            let kind = utf8(&mut pool, &format!("L{kind};"));
+            body.extend(kind.to_be_bytes());
+            if tags.is_empty() {
+                body.extend(0u16.to_be_bytes());
+                continue;
+            }
+            body.extend(1u16.to_be_bytes());
+            body.extend(value.to_be_bytes());
+            // `@Tags({@Tag("a"), ...})`: an array of nested annotations.
+            body.push(b'[');
+            body.extend((tags.len() as u16).to_be_bytes());
+            for tag in *tags {
+                let tag_type = utf8(&mut pool, &format!("L{TAG};"));
+                let text = utf8(&mut pool, tag);
+                body.push(b'@');
+                body.extend(tag_type.to_be_bytes());
+                body.extend(1u16.to_be_bytes());
+                body.extend(value.to_be_bytes());
+                body.push(b's');
+                body.extend(text.to_be_bytes());
+            }
+        }
+        let mut bytes = vec![0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 61];
+        bytes.extend((pool.len() as u16 + 1).to_be_bytes());
+        pool.iter().for_each(|entry| bytes.extend(entry));
+        bytes.extend(0x0021u16.to_be_bytes()); // public super
+        bytes.extend(this_class.to_be_bytes());
+        bytes.extend(0u16.to_be_bytes()); // no superclass
+        bytes.extend([0, 0, 0, 0, 0, 0]); // no interfaces, fields or methods
+        bytes.extend(1u16.to_be_bytes());
+        bytes.extend(attribute_name.to_be_bytes());
+        bytes.extend((body.len() as u32).to_be_bytes());
+        bytes.extend(body);
+        bytes
+    }
+
+    #[test]
+    fn reads_tags_inside_tags_and_the_types_of_annotations() {
+        let info = parse(&class_with_annotations(&[("org/junit/jupiter/api/Tags", &["heavy", " slow "]), ("p/Slow", &[])])).unwrap();
+        assert_eq!(info.name, "p/Tagged");
+        assert_eq!(info.tags, vec!["heavy", "slow"]);
+        assert_eq!(info.annotations, vec!["org/junit/jupiter/api/Tags", "p/Slow"]);
     }
 
     #[test]

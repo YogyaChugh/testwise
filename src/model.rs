@@ -30,6 +30,8 @@ pub struct SourceSet {
     pub source_dirs: Vec<String>,
     pub resource_dirs: Vec<String>,
     pub classes_dirs: Vec<String>,
+    /// Where Gradle puts the processed resources (`processResources` can fill in values, even from a `-P` property).
+    pub resources_dir: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -52,12 +54,27 @@ pub struct TestTask {
     pub system_properties: std::collections::BTreeMap<String, String>,
     pub jdk: String,
     pub results_dir: String,
+    /// Every argument of the test JVM, those of argument providers and system properties included. None when Gradle could not say.
+    pub all_jvm_args: Option<Vec<String>>,
+    /// The environment variables the build sets for the tests, where they differ from Gradle's own.
+    pub environment: std::collections::BTreeMap<String, String>,
+    pub working_dir: String,
+    /// The test filter of the build script (`filter { includeTestsMatching(...) }`).
+    pub include_patterns: Vec<String>,
+    pub exclude_patterns: Vec<String>,
+    /// The test framework's own filters, by name: `includeTags`, `excludeTags`, `includeEngines`, `includeCategories`, ...
+    pub framework_filters: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 impl TestTask {
     /// True when `file` is one of the task's declared inputs, or lies under a folder it declared.
     pub fn reads(&self, file: &str) -> bool {
         self.input_roots.iter().chain(&self.input_files).any(|input| is_inside(input, file))
+    }
+
+    /// True when the build filters which tests the task runs: by JUnit tags, categories, groups, engines or name patterns.
+    pub fn filters_tests(&self) -> bool {
+        !self.include_patterns.is_empty() || !self.exclude_patterns.is_empty() || self.framework_filters.values().any(|values| !values.is_empty())
     }
 }
 
@@ -80,12 +97,14 @@ impl ProjectModel {
                 each(&mut set.source_dirs);
                 each(&mut set.resource_dirs);
                 each(&mut set.classes_dirs);
+                each(set.resources_dir.as_mut_slice());
             }
             for task in &mut module.test_tasks {
                 each(&mut task.test_classes_dirs);
                 each(&mut task.input_files);
                 each(&mut task.input_roots);
                 each(std::slice::from_mut(&mut task.results_dir));
+                each(std::slice::from_mut(&mut task.working_dir));
             }
         }
         self

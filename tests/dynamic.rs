@@ -42,10 +42,10 @@ fn a_test_that_loads_classes_dynamically_runs_for_any_change_in_its_modules_and_
     let shout = index.classes.keys().find(|name| name.ends_with("lib/Shout")).unwrap().clone();
     let service = index.tests.iter().find(|t| t.name == "app.ServiceTest").unwrap();
     let plain = index.tests.iter().find(|t| t.name == "app.PlainTest").unwrap();
-    let before = (testwise::fingerprint::Fingerprinter::new(&model, &index, &config, &[]).fingerprint(service), testwise::fingerprint::Fingerprinter::new(&model, &index, &config, &[]).fingerprint(plain));
+    let before = (testwise::fingerprint::Fingerprinter::new(&model, &index, &config).fingerprint(service), testwise::fingerprint::Fingerprinter::new(&model, &index, &config).fingerprint(plain));
     let mut changed = testwise::index::DependencyIndex::build(&model, None);
     changed.classes.get_mut(&shout).unwrap().info.hash = "changed".to_string();
-    let after = (testwise::fingerprint::Fingerprinter::new(&model, &changed, &config, &[]).fingerprint(service), testwise::fingerprint::Fingerprinter::new(&model, &changed, &config, &[]).fingerprint(plain));
+    let after = (testwise::fingerprint::Fingerprinter::new(&model, &changed, &config).fingerprint(service), testwise::fingerprint::Fingerprinter::new(&model, &changed, &config).fingerprint(plain));
     assert_ne!(before.0, after.0, "a class in the scope of a test that uses ServiceLoader is in its fingerprint");
     assert_eq!(before.1, after.1, "a class a plain test does not reach is not in its fingerprint");
 }

@@ -1,9 +1,12 @@
 //! A scan of Kotlin source for `inline` functions and properties. A call to one is copied into the caller, so the
-//! caller's bytecode does not mention the file that declares it. The scan errs on the side of finding too much:
-//! a comment or a string that says `inline fun` counts.
+//! caller's bytecode does not mention the file that declares it. Comments and string literals are left out, so a comment
+//! that says "do not inline" above a `fun` is not taken for an inline function. Where the file cannot be read as Kotlin
+//! (a comment or a string that never ends), the whole text is scanned: the scan errs on the side of finding too much.
 
 /// The names of the `inline fun` and `inline val`/`var` declarations in `source`, in the order they appear.
 pub fn inline_declarations(source: &str) -> Vec<String> {
+    let code = code_only(source).unwrap_or_else(|| source.to_string());
+    let source = code.as_str();
     let words = words(source);
     let mut found = Vec::new();
     for (i, word) in words.iter().enumerate() {
@@ -19,6 +22,131 @@ pub fn inline_declarations(source: &str) -> Vec<String> {
         }
     }
     found
+}
+
+/// `source` with every comment and the text of every string and character literal turned into spaces (line breaks kept), or
+/// none if a comment or a literal does not end. The code inside a string template (`"${...}"`) stays code.
+fn code_only(source: &str) -> Option<String> {
+    enum Mode {
+        Code,
+        LineComment,
+        /// Kotlin block comments nest.
+        BlockComment(usize),
+        Text { raw: bool },
+    }
+    let chars: Vec<char> = source.chars().collect();
+    let mut out = String::with_capacity(source.len());
+    let mut mode = Mode::Code;
+    // For each string template being read: how many braces were open in it. Its closing brace returns to the string.
+    let mut templates: Vec<(bool, usize)> = Vec::new();
+    let mut i = 0;
+    let blank = |c: char| if c == '\n' { '\n' } else { ' ' };
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        match mode {
+            Mode::Code => {
+                if c == '/' && next == Some('/') {
+                    mode = Mode::LineComment;
+                    out.push_str("  ");
+                    i += 2;
+                    continue;
+                }
+                if c == '/' && next == Some('*') {
+                    mode = Mode::BlockComment(1);
+                    out.push_str("  ");
+                    i += 2;
+                    continue;
+                }
+                if c == '"' {
+                    let raw = next == Some('"') && chars.get(i + 2) == Some(&'"');
+                    let width = if raw { 3 } else { 1 };
+                    out.push_str(&" ".repeat(width));
+                    i += width;
+                    mode = Mode::Text { raw };
+                    continue;
+                }
+                if c == '\'' {
+                    // A character literal: 'a', '\'', '\u0041'.
+                    let mut end = i + 1;
+                    while end < chars.len() && chars[end] != '\'' {
+                        end += if chars[end] == '\\' { 2 } else { 1 };
+                    }
+                    if end >= chars.len() {
+                        return None;
+                    }
+                    out.extend(chars[i..=end].iter().map(|c| blank(*c)));
+                    i = end + 1;
+                    continue;
+                }
+                if let Some((raw, depth)) = templates.last_mut() {
+                    if c == '{' {
+                        *depth += 1;
+                    } else if c == '}' {
+                        if *depth == 0 {
+                            let raw = *raw;
+                            templates.pop();
+                            out.push(' ');
+                            i += 1;
+                            mode = Mode::Text { raw };
+                            continue;
+                        }
+                        *depth -= 1;
+                    }
+                }
+                out.push(c);
+                i += 1;
+            }
+            Mode::LineComment => {
+                if c == '\n' {
+                    mode = Mode::Code;
+                }
+                out.push(blank(c));
+                i += 1;
+            }
+            Mode::BlockComment(depth) => {
+                if c == '*' && next == Some('/') {
+                    out.push_str("  ");
+                    i += 2;
+                    mode = if depth == 1 { Mode::Code } else { Mode::BlockComment(depth - 1) };
+                } else if c == '/' && next == Some('*') {
+                    out.push_str("  ");
+                    i += 2;
+                    mode = Mode::BlockComment(depth + 1);
+                } else {
+                    out.push(blank(c));
+                    i += 1;
+                }
+            }
+            Mode::Text { raw } => {
+                if !raw && c == '\\' {
+                    out.push(' ');
+                    if let Some(escaped) = next {
+                        out.push(blank(escaped));
+                    }
+                    i += 2;
+                } else if c == '$' && next == Some('{') {
+                    out.push_str("  ");
+                    i += 2;
+                    templates.push((raw, 0));
+                    mode = Mode::Code;
+                } else if c == '"' && (!raw || (next == Some('"') && chars.get(i + 2) == Some(&'"'))) {
+                    // A raw string may end in more than three quotes: the last three close it.
+                    let mut width = if raw { 3 } else { 1 };
+                    while raw && chars.get(i + width) == Some(&'"') {
+                        width += 1;
+                    }
+                    out.push_str(&" ".repeat(width));
+                    i += width;
+                    mode = Mode::Code;
+                } else {
+                    out.push(blank(c));
+                    i += 1;
+                }
+            }
+        }
+    }
+    matches!(mode, Mode::Code | Mode::LineComment).then_some(out).filter(|_| templates.is_empty())
 }
 
 const MODIFIERS: [&str; 14] = [
@@ -87,6 +215,24 @@ mod tests {
     fn ignores_noinline_crossinline_and_inline_classes() {
         let source = "fun a(noinline f: () -> Unit, crossinline g: () -> Unit) {}\ninline class Id(val v: Int)\n@JvmInline value class Name(val s: String)\n";
         assert!(inline_declarations(source).is_empty());
+    }
+
+    #[test]
+    fn comments_and_strings_that_say_inline_are_not_declarations() {
+        let source = "// do not inline\nfun a() = 1\n/* inline\n   val b = 2 /* nested inline */ fun c() */\nval d = \"inline fun e\"\nval f = \"\"\"\ninline val g\n\"\"\"\nval h = '\"'\nval i = \"${\"inline\".length} inline val j\"\n";
+        assert!(inline_declarations(source).is_empty(), "{:?}", inline_declarations(source));
+    }
+
+    #[test]
+    fn code_after_strings_comments_and_templates_is_still_scanned() {
+        let source = "val a = \"quote \\\" and ${b(\"nested\")} and $c\" // inline fun not\ninline fun real() = 1\nval raw = \"\"\"x\"\"\"\" \n/* a /* b */ c */ inline val alsoReal get() = 2\n";
+        assert_eq!(inline_declarations(source), vec!["real", "alsoReal"]);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_as_kotlin_is_scanned_whole() {
+        // The string never ends: rather than drop the rest, every word counts, as before.
+        assert_eq!(inline_declarations("val s = \"never ends\ninline fun hidden() = 1\n"), vec!["hidden"]);
     }
 
     #[test]

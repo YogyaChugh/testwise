@@ -105,16 +105,20 @@ fn a_file_belongs_to_every_module_that_compiles_it_or_reads_it() {
     assert_eq!(select("core/data/added-later.txt"), set(&["BannerTest", "CartTest"]), "a file under a declared input folder is an input, whichever module the folder is in");
 
     // The fingerprint sees the added file too, so a stored pass is not served for it.
-    let fingerprinter = testwise::fingerprint::Fingerprinter::new(&model, &index, &config, &[]);
+    let fingerprinter = testwise::fingerprint::Fingerprinter::new(&model, &index, &config);
     let banner = index.tests.iter().find(|t| t.name.ends_with("BannerTest")).unwrap();
     let with_file = fingerprinter.fingerprint(banner);
     std::fs::remove_file(fixture.root.join("core/data/added-later.txt")).unwrap();
-    let without_file = testwise::fingerprint::Fingerprinter::new(&model, &index, &config, &[]).fingerprint(banner);
+    let without_file = testwise::fingerprint::Fingerprinter::new(&model, &index, &config).fingerprint(banner);
     assert_ne!(with_file, without_file, "a file added to a declared input folder changes the fingerprint");
 
-    let heavy = ["heavy".to_string()];
-    let with_property = testwise::fingerprint::Fingerprinter::new(&model, &index, &config, &heavy).fingerprint(banner);
-    assert_ne!(without_file, with_property, "a Gradle property can change what a class runs, so it is part of the fingerprint");
+    // A Gradle property reaches a test through the model read with it: here -Poptional sets a system property of :app's tests.
+    let read_with = |property: &str| testwise::gradle::Gradle::new(&fixture.root, &fixture.home, &[property.to_string()]).read_model().unwrap();
+    let with_property = testwise::fingerprint::Fingerprinter::new(&read_with("optional"), &index, &config).fingerprint(banner);
+    assert_ne!(without_file, with_property, "a property that changes what the tests are given changes the fingerprint");
+    // A property the build does not use for the tests gives the same fingerprint, so a stored pass still counts.
+    let with_unused = testwise::fingerprint::Fingerprinter::new(&read_with("unused"), &index, &config).fingerprint(banner);
+    assert_eq!(without_file, with_unused, "a property that changes nothing the tests are given changes no fingerprint");
 }
 
 #[test]
@@ -136,4 +140,36 @@ fn the_model_is_the_same_before_and_after_the_build_has_run() {
     assert_eq!(libraries(&before, ":app"), libraries(&after, ":app"));
     assert!(libraries(&before, ":app").iter().any(|file| file.ends_with(".jar") && file.contains("junit-jupiter-api")), "{:?}", libraries(&before, ":app"));
     assert!(!libraries(&before, ":app").iter().any(|file| file.ends_with("/core.jar") || file.ends_with("/base.jar")), "{:?}", libraries(&before, ":app"));
+}
+
+#[test]
+fn the_tests_that_read_a_declared_input_can_be_named_and_then_only_they_run_for_it() {
+    let fixture = Fixture::new();
+    let (model, index) = fixture.build();
+    let no_inline = BTreeSet::new();
+    let select = |config: &ProjectConfig, path: &str| names(Selector::new(&model, &index, config, &no_inline).select(&[fixture.path(path)]).picked.into_keys());
+    // :app's test task declares core/data as an input. Without a word from the project, every test of the task reads it.
+    assert_eq!(select(&ProjectConfig::default(), "core/data/rates.txt"), set(&["BannerTest", "CartTest"]));
+
+    fixture.write("testwise.toml", "[inputs]\n\"core/data/rates.txt\" = [\"CartTest\"]\n");
+    let listed = ProjectConfig::load(&fixture.root).unwrap();
+    assert_eq!(select(&listed, "core/data/rates.txt"), set(&["CartTest"]), "the project says only CartTest reads it");
+    fixture.write("core/data/other.txt", "x");
+    assert_eq!(select(&listed, "core/data/other.txt"), set(&["BannerTest", "CartTest"]), "a file of the folder nobody named is read by every test");
+
+    // The fingerprints agree: only CartTest's holds the file, so BannerTest keeps its stored pass when it changes.
+    let fingerprints = |config: &ProjectConfig| {
+        let fingerprinter = testwise::fingerprint::Fingerprinter::new(&model, &index, config);
+        let of = |name: &str| fingerprinter.fingerprint(index.tests.iter().find(|t| t.name.ends_with(name)).unwrap());
+        (of("BannerTest"), of("CartTest"))
+    };
+    let (banner, cart) = fingerprints(&listed);
+    let (plain_banner, plain_cart) = fingerprints(&ProjectConfig::default());
+    fixture.write("core/data/rates.txt", "changed\n");
+    let (banner_after, cart_after) = fingerprints(&listed);
+    assert_eq!(banner, banner_after, "BannerTest does not read rates.txt, says testwise.toml");
+    assert_ne!(cart, cart_after);
+    let (plain_banner_after, plain_cart_after) = fingerprints(&ProjectConfig::default());
+    assert_ne!(plain_banner, plain_banner_after, "without [inputs], every test of the task holds every input");
+    assert_ne!(plain_cart, plain_cart_after);
 }

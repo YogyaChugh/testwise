@@ -27,13 +27,23 @@ The first run in a fresh folder runs every test, since there is nothing to compa
 
 ### Where the time goes
 
+testwise's own work, apart from Gradle, takes a few seconds a call. On a generated build of 15 tightly connected Java modules with 4,500 classes, 900 test classes and about 11,000 files (Windows), one call took:
+
+| | testwise 0.1.3 | now |
+|---|---|---|
+| a call with nothing changed | 236 s | 8 s, 3 s of it Gradle's compile check |
+| a change that picks 659 of the 900 test classes | 172 s | 54 s, against 36 to 55 s for plain `gradle test --rerun` |
+| the first run in a fresh folder | 386 s | 95 s, against 36 to 55 s for plain Gradle |
+
+Most of the old time was the fingerprints: each test walked the class graph by name and listed and hashed the resource folders of every module it reached, so a build of many tests and many resources did the same work hundreds of times. Now the class graph is walked by number, each folder is read once per call, and a file is hashed again only when its size or time changed. The first run in a folder still reads every project file and every class file once, which on Windows waits for the virus scanner the first time; testwise does it on several threads.
+
 When most tests run, testwise costs more than plain Gradle for three reasons:
 
 - **It reruns every test it picks.** Plain Gradle skips a test task whose declared inputs did not change, or takes its result from the build cache. testwise does not trust either for its answer: a file a test reads without declaring it, a link listed in `testwise.toml`, or a build that marks its tests as up to date would give a stale green. Its own store serves a stored pass only for exactly the same code, per test class.
 - **It compiles before it picks**, in a Gradle call of its own, because the picks come from the compiled classes. That is one more start of the build (1.6 s on a small build; more where configuring the build is slow).
 - **It reads every result file Gradle writes.** On Windows the first read of a file that was just written waits for the virus scanner (about 9 ms a file measured), so testwise reads and stores results on several threads.
 
-The per-class filter that tells Gradle which classes to run costs almost nothing: on a build of 400 test classes, a run with all 400 named took 6.9 to 7.6 s and a plain run 6.6 to 6.9 s. Every `testwise test --json` answer lists how long each step took (`timings`): `files`, `model`, `compile`, `index`, `select`, `fingerprint` and `store` before the tests, `gradle` for the run itself, and `results` and `record` after it.
+The per-class filter that tells Gradle which classes to run costs almost nothing: on a build of 400 test classes, a run with all 400 named took 6.9 to 7.6 s and a plain run 6.6 to 6.9 s. A task all of whose classes are picked (every task, on the first run) gets no filter at all: Gradle runs it as it would without testwise, and testwise reads its result files. A task most of whose classes are picked is still filtered, since running the others too would cost their whole run time to save a fraction of a second. Every `testwise test --json` answer lists how long each step took (`timings`): `files`, `model`, `compile`, `index`, `select`, `fingerprint` and `store` before the tests, `gradle` for the run itself, and `results` and `record` after it.
 
 ## Install
 
@@ -91,15 +101,14 @@ When it is not sure, it runs more, never less.
 | A source file of a main source set | Tests that reach a class compiled from it |
 | A test source file | That test, and the tests that use it as a helper |
 | A resource file | All tests of that module and of the modules above it |
-| A file a test task declares as an input (a file, or anything inside a folder it declares, in any module) | All tests of that task |
+| A file a test task declares as an input (a file, or anything inside a folder it declares, in any module) | All tests of that task, or only those `testwise.toml` names under `[inputs]` |
 | A build file, `gradle.properties`, a version catalog, the wrapper | Everything |
 | Any other file inside a module | All tests of that module |
 | A file outside every module | Everything |
 
 Some things do not show in compiled classes, so testwise widens the pick instead of guessing:
 
-- **Constants.** Java copies a `static final` number or string, and Kotlin copies a `const val`, into the code that uses it. A class that declares one is marked, and a change to it runs every test of the modules above.
-- **Inline functions.** Kotlin copies an `inline fun` into its callers. A source file that declares one is treated like a constant. testwise finds them by scanning the source, and it errs towards finding too many.
+- **Constants and inline functions.** Java copies a `static final` number or string, and Kotlin copies a `const val` and the body of an `inline fun`, into the code that uses it, and that code no longer names where it came from. But it is compiled again when the value changes, so its bytecode changes. testwise keeps the hash of every class's bytecode from the last run, and a change to a file that declares a constant or an inline function runs the tests that reach the classes compiled again: `Quota was compiled again with new bytecode: QuotaTest -> Quota`. Any class whose bytecode changed although its source did not (code a tool generated, say) is handled the same way. Without that record (the first run after an upgrade, or a change named by paths or `--since`), the change runs every test of its module and the modules above, and `why` names the constant or function found (`declares Limits.MAX`). Inline functions are found by scanning the source, comments and strings left out.
 - **A source file that is compiled in more than one module**, or that a test task of another module reads: it belongs to every one of them, not only to the module whose folder it is in.
 - **A source file whose classes no test reaches.** It may write a generated file or be loaded by a name made at run time, so every test of its module and the modules above is picked.
 - **Reflection and dynamic loading.** A test that calls, itself or through a project class it reaches, `Class.forName`, `ClassLoader.loadClass`, `ServiceLoader`, a `MethodHandles` lookup, `java.lang.reflect.Proxy` or Kotlin's `kotlin.reflect.full`, may load a class that no class file names. Such a test is treated as able to reach every class of its own module and every main class of the modules it depends on, so it runs whenever any of them changes. `testwise why` says so: `uses reflection (ServiceLoader in app.ServiceTest), so it runs for any change in :app, :lib`.
@@ -117,13 +126,19 @@ every = 20
 
 # files the build reads as data (a list its build script turns into test inputs): a change runs everything
 build-files = ["tools/test-list.txt"]
+
+# for a file or folder a test task declares as an input: the tests of that task that read it
+[inputs]
+"core/testdata/parser" = ["ParserTest", "LexerTest"]
 ```
+
+A change to a declared input runs every test of its task, since nothing in the classes shows which test reads which file. `[inputs]` narrows that: a change under `core/testdata/parser` then runs `ParserTest` and `LexerTest`, and only their fingerprints hold those files. It is your word, so a test that reads the folder but is not listed would be missed; `testwise verify` finds such a test.
 
 And `testwise test --all` runs every test. With `every = 20` testwise does that by itself on every 20th run, and if a test fails in a full run that the changes since the last run did not pick, it says so loudly (`SELECTION MISS`). That is a bug in selection, and you should hear about it.
 
 ## How results are remembered
 
-Every test class gets a fingerprint: a hash of its own class, every class it reaches, the resource files of the modules it reaches, the inputs its test task declares, the contents of every library jar on its classpath, the JDK, the JVM arguments and the test framework version. No path from your machine goes into it.
+Every test class gets a fingerprint: a hash of its own class, every class it reaches, the resource files of the modules it reaches (as written and as processed), the inputs its test task declares, the contents of every library jar on its classpath, the JDK, the JVM arguments, system properties, environment and working folder of the test task, its filters, and the test framework version. No path from your machine goes into it. A file's hash is remembered by path, size and modification time, so a call reads again only the files that changed.
 
 A library is fingerprinted by its contents, not its name, so a `-SNAPSHOT` dependency or a local jar that is replaced under the same name runs its tests again. Each jar is read once and its hash remembered by path, size and modification time in `~/.testwise/file-hashes.json`, so a run does not read every library again.
 
@@ -154,7 +169,9 @@ starve_after_seconds = 60
 | `testwise flaky` | Tests seen flaky, and how often |
 | `testwise stop` | Stops the daemon |
 
-Every command also takes `-P<name>` or `-P<name>=<value>` (repeatable), which testwise gives to every Gradle run it makes, for a build whose test tasks have optional tests (`testwise test -Pslow`). Without it testwise adds nothing, so the optional tests stay off. A property is part of every fingerprint, so an answer from a run without it is never reused for a run with it.
+Every command also takes `-P<name>` or `-P<name>=<value>` (repeatable), which testwise gives to every Gradle run it makes, for a build whose test tasks have optional tests (`testwise test -Pheavy`). Without it testwise adds nothing, so the optional tests stay off. The build is read again with the property, and what it changes for the tests (a system property, a JVM argument, the environment, a filter) changes the fingerprints, so no answer from a run without it is reused where it matters. A JUnit tag filter counts by what it does to each class: if `-Pheavy` only lifts `excludeTags("heavy")`, the classes with a `heavy` tag (on the class, a method, a superclass, a nested class, or an annotation of yours that carries it) run again, and the others keep their stored answers. A class with an annotation from a library outside Java, Kotlin and JUnit counts the whole filter, since that annotation could carry a tag. What a property cannot reach this way is a file the build writes for the tests without declaring it; declare it as an input.
+
+A class all of whose tests a filter leaves out gets no result file from Gradle. testwise reports it as skipped, not failed, when Gradle says the task ran and passed; otherwise it is a failure, since a test JVM that crashed leaves no result file either.
 
 Test classes with nested classes (JUnit 5 `@Nested`) are one class to testwise: they run with the class around them and are reported under it, as `Inner > case`. The classes to run go to Gradle in a file, so a build with any number of test classes works on a system with a short command-line limit.
 
@@ -170,10 +187,14 @@ verify: 2 changed files -> 4 of 41 test classes picked; all 41 ran (compared wit
 full run: 1 of 41 test classes failed
 
 MISS    app.PluginTest   passed in r12, failed now and again on a rerun; selection skipped it   (testwise why PluginTest)
+          loadsPlugins(): passed -> failed
 FLAKY   app.CacheTest   failed in the full run, passed on a rerun of the same code
+          evictsOldest(): failed -> passed
 
 1 miss: selection skipped a test whose result changed. This is a bug in selection, or a link to list in testwise.toml.
 ```
+
+Results are compared case by case, so a class that failed before and fails now, but in another case, counts as changed, and each class line is followed by the cases that changed. A class that fails in the full run but passes when it runs separately (alone with the picked tests, or on the rerun) is reported as flaky and not counted as failed.
 
 The change it checks is the one since that last full run, so the two match. Paths or `--since <git ref>` name another change. With no earlier full run in the folder, a test that was not picked and fails counts as a miss. `--json` gives the same facts to a program.
 
@@ -256,8 +277,9 @@ In `~/.testwise` (or the folder named by `TESTWISE_HOME`). Delete the folder to 
 ## Limits
 
 - Only Gradle builds are supported, with JUnit 4 or JUnit 5 and Kotlin or Java. Only JUnit XML result files are read.
-- The correctness check compared only the Gradle `test` tasks of the build above, not other test tasks, and did not run optional (heavy) tests. Six real changes is a small sample.
+- The correctness check compared only the Gradle `test` tasks of the build above, not other test tasks, and did not run optional (heavy) tests. Six real changes is a small sample. testwise's own fixtures check a second test task and a tag filter for heavy tests, with the same mutation check; neither has been measured on a real build yet.
 - The class graph is coarse. A change in a low module picks most tests. testwise has no method-level reach.
+- A change to a file a test task declares as an input runs every test of that task, unless `[inputs]` in `testwise.toml` names the tests that read it.
 - Gradle's own build cache already makes a repeated plain run of unchanged modules fast, so against a warm Gradle the saving is smaller than against a cold full run.
 - A link that no compiled class shows is invisible: a project class loaded by a library or framework (the reflection rule above sees only calls in the project's own classes), a file read by a path made at run time. Use `testwise.toml`, declared task inputs, or `--all` for these.
 - A test that uses reflection runs for every change in its own module and the modules below it, even when the class it loads did not change. That is the price of not missing one.

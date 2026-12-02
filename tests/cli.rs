@@ -206,8 +206,10 @@ fn a_gradle_property_reaches_gradle_and_optional_tests_run_only_when_asked() {
 
     let (text, code) = fixture.testwise(&["test", "-Poptional", "--no-daemon"]);
     assert_eq!(code, 0, "{text}");
-    assert!(text.contains("11 passed"), "-Poptional reached the build, and no answer from the run without it was reused:\n{text}");
-    assert!(text.contains("ran 7 test classes"), "{text}");
+    // The property sets a system property of :app's tests only: their two classes run again, CartTest's optional case
+    // with them, and the five other classes keep the answers of the run without it.
+    assert!(text.contains("2 of 7 test classes picked") && text.contains("ran 2 test classes"), "-Poptional reached the build:\n{text}");
+    assert!(text.contains("3 passed, 0 failed"), "the optional case ran and passed:\n{text}");
 
     let (text, code) = fixture.testwise(&["test", "--no-daemon"]);
     assert_eq!(code, 0, "{text}");
@@ -228,11 +230,19 @@ fn a_run_of_every_class_does_not_put_them_on_the_command_line() {
     assert_eq!(steps, vec!["files", "model", "compile", "index", "select", "fingerprint", "store", "gradle", "results", "record"], "{json}");
     let total: u64 = value["timings"].as_array().unwrap().iter().map(|step| step["ms"].as_u64().unwrap()).sum();
     assert!(total <= value["duration_ms"].as_u64().unwrap(), "the steps fit in the run: {json}");
-    let selection = std::fs::read_to_string(
-        std::fs::read_dir(fixture.home.dir.join("projects")).unwrap().flatten().next().unwrap().path().join("selection.txt"),
-    )
-    .unwrap();
-    assert_eq!(selection.lines().count(), 7, "the classes went to Gradle in a file:\n{selection}");
+    let selection_file = std::fs::read_dir(fixture.home.dir.join("projects")).unwrap().flatten().next().unwrap().path().join("selection.txt");
+    let selection = std::fs::read_to_string(&selection_file).unwrap();
+    assert_eq!(selection, "", "every class of every task runs, so each task runs as Gradle runs it, with no filter");
+    assert_eq!(value["ran_classes"], 7, "{json}");
+
+    // One test class of :core changes: it runs, with the test of :core that uses reflection, both named in the file.
+    let test = "core/src/test/kotlin/sample/core/DiscountsTest.kt";
+    fixture.write(test, &fixture.read(test).replace("class DiscountsTest {", "class DiscountsTest {\n    @Test\n    fun alsoRuns() {\n    }\n"));
+    let (text, code) = fixture.testwise(&["test", "--no-daemon"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("ran 2 test classes"), "{text}");
+    let selection = std::fs::read_to_string(&selection_file).unwrap();
+    assert_eq!(selection, ":core:test\tsample.core.DiscountsTest\n:core:test\tsample.core.ReflectiveTest\n", "the classes went to Gradle in a file:\n{selection}");
 }
 
 #[test]
@@ -242,6 +252,6 @@ fn a_test_task_with_a_source_set_of_its_own_is_compiled_and_found_on_the_first_r
     let fixture = Fixture::of("extra-set");
     let (text, code) = fixture.testwise(&["affected", "--no-daemon"]);
     assert_eq!(code, 0, "{text}");
-    assert!(text.contains("2 of 2 test classes would be picked"), "{text}");
+    assert!(text.contains("3 of 3 test classes would be picked"), "{text}");
     assert!(text.contains("GreeterSlowTest"), "{text}");
 }

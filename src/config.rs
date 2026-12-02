@@ -12,12 +12,18 @@ use std::path::Path;
 ///
 /// [full-run]
 /// every = 20
+///
+/// [inputs]
+/// "core/testdata/parser" = ["ParserTest", "LexerTest"]
 /// ```
 ///
 /// `edges` adds a link that bytecode cannot show: when the file changes, the named tests run.
 /// `build-files` names files, relative to the project folder, that the build reads as data (a list its build script turns
 /// into test inputs, say): a change to one is treated like a change to a build file, so everything runs.
 /// `every` makes every Nth run a full one, so a test that selection wrongly skipped shows up.
+/// `inputs` names, for a file or folder a test task declares as an input (`inputs.dir(...)`), the tests of that task that
+/// read it. A change under it then runs those tests, not every test of the task, and only their fingerprints hold it. It is
+/// the project's word: a test that reads the file but is not listed is missed, which `testwise verify` shows.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct ProjectConfig {
     #[serde(default)]
@@ -26,6 +32,8 @@ pub struct ProjectConfig {
     pub full_run: FullRun,
     #[serde(default, rename = "build-files")]
     pub build_files: Vec<String>,
+    #[serde(default)]
+    pub inputs: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -34,6 +42,20 @@ pub struct FullRun {
 }
 
 impl ProjectConfig {
+    /// The `inputs` entry that holds `relative` (a path relative to the project folder): the deepest one, with its tests.
+    pub fn readers_of(&self, relative: &str) -> Option<(&str, &[String])> {
+        self.inputs
+            .iter()
+            .map(|(key, tests)| (key.trim_end_matches('/'), tests.as_slice()))
+            .filter(|(key, _)| crate::util::is_inside(key, relative))
+            .max_by_key(|(key, _)| key.len())
+    }
+
+    /// True when `test` (a class name) is one of `names`, by its full or its simple name.
+    pub fn names(names: &[String], test: &str) -> bool {
+        names.iter().any(|n| test == n || test.ends_with(&format!(".{n}")))
+    }
+
     /// A missing file means no settings. A file that does not parse is an error the user should see.
     pub fn load(root: &Path) -> Result<ProjectConfig, String> {
         let file = root.join("testwise.toml");

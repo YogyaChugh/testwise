@@ -62,7 +62,7 @@ Updated incrementally after each build: only changed class files are read again.
 | A source file of a main source set | Tests whose reach includes any class compiled from it |
 | A test source file | That test class, and tests that reach classes in it (test helpers) |
 | A resource file of a source set | All tests of modules that depend on that module |
-| A file a test task declares as an input (a file, or anything inside a folder it declares, in any module) | All tests of that task |
+| A file a test task declares as an input (a file, or anything inside a folder it declares, in any module) | All tests of that task, or only the tests `testwise.toml` names as reading it (`[inputs]`) |
 | A build file, `gradle.properties`, a version catalog, the wrapper | Everything (the model may have changed) |
 | Anything else inside a module | All tests of that module |
 | Anything outside every module | Everything |
@@ -71,8 +71,7 @@ Updated incrementally after each build: only changed class files are read again.
 
 Bytecode does not show every dependency. Each gap widens the selection instead of risking a miss:
 
-- **Inlined constants** (Java `static final` primitives and strings, Kotlin `const val`): a class that declares one is marked. A change to it runs every test of every module that depends on its module.
-- **Kotlin `inline` functions**: a source file that declares an `inline fun` (found by a scan of the source, which errs on the side of marking too much) is treated like a file that declares a constant. A caller that inlined one also carries `$i$f$<name>` markers in its local variable table, which the index reads as an extra edge.
+- **Inlined constants** (Java `static final` primitives and strings, Kotlin `const val`) **and Kotlin `inline` functions**: the code that uses one holds a copy and does not name where it came from. It is compiled again when the value changes, so its bytecode changes, and a test behaves by the bytecode it loads. The hash of every class is saved with each snapshot of the files; selection picks the tests that reach a class whose bytecode differs from that record, whatever its source, with the reason "X was compiled again with new bytecode". A changed file that declares a constant or an inline function then needs nothing more. Without the record (the first run after an upgrade, or changes named by paths or `--since`, which are not measured against it), such a file picks every test of every module that depends on its module, and the reason names what it declares. Inline functions are found by a scan of the source with comments and string literals left out (if the file cannot be read as Kotlin, the whole text is scanned); a caller that inlined one also carries `$i$f$<name>` markers in its local variable table, which the index reads as an extra edge.
 - **Class names in strings** (`Class.forName("a.B")`): text shaped like a class name in the constant pool is read as a reference.
 - **Reflection and dynamic loading**: the class-file reader records calls (method references in the constant pool, not mere mentions) to `Class.forName`, `loadClass(String...)`, `ServiceLoader`, `MethodHandles.lookup`/`publicLookup`/`privateLookupIn` and the `find*`/`unreflect*` methods of `MethodHandles.Lookup`, `Proxy.newProxyInstance`/`getProxyClass`, and anything in `kotlin/reflect/full/`. A test that reaches a class making such a call is treated as reaching every class of its own module and every main class of the modules it depends on: selection picks it for a change to any of them, and its fingerprint holds all of them. A lambda or a string concatenation names `MethodHandles$Lookup` only in its bootstrap method and does not count.
 - **Classes loaded by code outside the project, resources read by a path made at run time**: not visible. Covered by the resource rule, by declared task inputs, and by a full run (see below). A project can also list extra edges in `testwise.toml` (`"src/foo/Plugin.kt" = ["FooTest"]`).
@@ -88,10 +87,13 @@ The fingerprint of a test class is a hash of:
 
 - its own class bytes,
 - the bytes of every class it reaches,
-- the resource files of the modules it reaches,
-- the inputs its test task declares,
-- the JDK version, the test task's JVM arguments and system properties, and the test framework version,
+- the resource files of the modules it reaches, as written and as processed by `processResources`,
+- the inputs its test task declares (less what `testwise.toml` says only other tests read),
+- the JDK version, the test task's JVM arguments (those of argument providers too), system properties, the environment variables the build sets, its working folder, its name filters, and the test framework version,
+- the framework's filters, a JUnit tag filter by its effect on this class: the class's tags (its own, its methods', its superclasses', its interfaces', its nested classes', and those of project annotations that carry `@Tag`) decide which tag names count. Where a library annotation could carry a tag, the whole filter counts,
 - the contents (sha256) of every file on the test task's classpath that the build does not make itself, under its file name. The project's own jars are left out: their classes are already counted, and they may not be built yet. A hash is remembered by path, size and modification time (`~/.testwise/file-hashes.json`), and a file changed in the last few seconds is read again next time, since its time may not have moved.
+
+The Gradle properties of a request (`-P`) are not in the fingerprint as such: the model is read with them, and what they change for a test is in the parts above. Folders are digested once per call, and a file's hash is remembered by path, size and time, so a call with little changed reads little.
 
 Passed results are stored. Failed results are stored too but always marked, and a failed test is retried once automatically: if it passes the second time it is reported as **flaky**, not as passed, and remembered as flaky.
 
@@ -103,7 +105,7 @@ The store lives in `~/.testwise/store/`, shared by every checkout on the machine
 - **De-duplication:** if a request asks for a fingerprint that is already being run, it waits for that run instead of starting a second.
 - **Superseding:** a newer request from the same folder replaces an older one that has not started.
 - **Memory slots:** a run starts only when free memory is above a threshold (default 3 GB) and fewer than N runs are going (default: one per 4 GB of RAM). Both are configurable.
-- Gradle is run through the project's own wrapper (`gradlew`), which keeps its warm Gradle daemon per folder; testwise passes `--tests` filters for the picked classes and reads the JUnit XML reports.
+- Gradle is run through the project's own wrapper (`gradlew`), which keeps its warm Gradle daemon per folder; testwise passes a filter of the picked classes (in a file the init script reads) and reads the JUnit XML reports. A task all of whose classes are picked runs with no filter. A class a filter of the build leaves out entirely has no report; it counts as skipped only when Gradle's output shows the task ran and passed.
 
 ## Answers, for people and for agents
 

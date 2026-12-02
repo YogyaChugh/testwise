@@ -85,7 +85,7 @@ fn every_test_whose_result_changes_is_picked_in_each_shape() {
 
         // The picked tests alone must fail the same way.
         let tests: Vec<_> = index.tests.iter().filter(|t| selection.picked.contains_key(&t.name)).cloned().collect();
-        let results = runner::run(&gradle, &model, &tests).unwrap();
+        let results = runner::run(&gradle, &model, &tests, &index.tests).unwrap();
         let failed_alone: BTreeSet<String> = results.values().filter(|r| r.failed()).map(|r| r.test_class.clone()).collect();
         let failed_picked: BTreeSet<String> = failed.iter().filter(|c| selection.picked.contains_key(*c)).cloned().collect();
         if failed_alone != failed_picked {

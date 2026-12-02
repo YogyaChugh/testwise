@@ -132,11 +132,11 @@ impl Engine {
         let scheduled_full = plan.updates_snapshot && state.count_run(request.all, plan.config.full_run.every);
         let full = request.all || scheduled_full;
         let previous_inline = state.inline_files();
-        let selector = Selector::new(&plan.model, &plan.index, &plan.config, &previous_inline);
+        let selector = with_recompiled(Selector::new(&plan.model, &plan.index, &plan.config, &previous_inline), &plan, plan.updates_snapshot.then(|| state.class_hashes(false)).flatten());
         let selection = self.pick(&plan, &selector, full, scheduled_full);
         let mut clock = std::mem::take(&mut plan.clock);
         clock.lap("select");
-        let fingerprinter = Fingerprinter::new(&plan.model, &plan.index, &plan.config, &request.properties).with_hash_cache(self.home.file_hashes());
+        let fingerprinter = Fingerprinter::new(&plan.model, &plan.index, &plan.config).with_hash_cache(self.home.file_hashes());
         let fingerprints: BTreeMap<String, String> = plan.index.tests.iter().map(|t| (t.name.clone(), fingerprinter.fingerprint(t))).collect();
         fingerprinter.save_hash_cache();
         clock.lap("fingerprint");
@@ -182,9 +182,12 @@ impl Engine {
         state.save_selection(&reasons);
         state.save_inline_files(&plan.index.inline_files);
         if plan.updates_snapshot {
+            let hashes = plan.index.class_hashes();
             state.save_snapshot(&plan.files);
+            state.save_class_hashes(false, &hashes);
             if full {
                 state.save_full_snapshot(&plan.files);
+                state.save_class_hashes(true, &hashes);
             }
         }
         clock.lap("record");
@@ -256,7 +259,7 @@ impl Engine {
             }
         }
         clock.lap("store");
-        let results = runner::run_with_retry(&plan.gradle, &plan.model, &own)?;
+        let results = runner::run_with_retry(&plan.gradle, &plan.model, &own, &plan.index.tests)?;
         clock.lap("gradle");
         self.store.put_all(&own.iter().map(|test| (fingerprints[&test.name].as_str(), &results[&test.name])).collect::<Vec<_>>());
         for test in &own {
@@ -278,7 +281,7 @@ impl Engine {
                 None => leftovers.push(test.clone()),
             }
         }
-        for (name, result) in runner::run_with_retry(&plan.gradle, &plan.model, &leftovers)? {
+        for (name, result) in runner::run_with_retry(&plan.gradle, &plan.model, &leftovers, &plan.index.tests)? {
             self.store.put(&fingerprints[&name], &result);
             outcomes.insert(name.clone(), ClassOutcome { result, fingerprint: fingerprints[&name].clone(), served: false, reasons: reasons[&name].clone() });
         }
@@ -300,9 +303,9 @@ impl Engine {
             Err(Stop::Other(message)) => return Answer::failed(message),
         };
         let previous_inline = state.inline_files();
-        let selector = Selector::new(&plan.model, &plan.index, &plan.config, &previous_inline);
+        let selector = with_recompiled(Selector::new(&plan.model, &plan.index, &plan.config, &previous_inline), &plan, plan.updates_snapshot.then(|| state.class_hashes(false)).flatten());
         let selection = self.pick(&plan, &selector, request.all, false);
-        let fingerprinter = Fingerprinter::new(&plan.model, &plan.index, &plan.config, &request.properties).with_hash_cache(self.home.file_hashes());
+        let fingerprinter = Fingerprinter::new(&plan.model, &plan.index, &plan.config).with_hash_cache(self.home.file_hashes());
         let mut picked = Vec::new();
         let mut all_reasons = BTreeMap::new();
         for test in &plan.index.tests {
@@ -337,41 +340,66 @@ impl Engine {
             Err(Stop::Other(message)) => return Answer::failed(message),
         };
         // The change to check is the one since the full run the results are compared with, unless the request names one.
-        let changed = if plan.updates_snapshot { state.changed_since_full_run(&plan.files).or_else(|| plan.changed.clone()) } else { plan.changed.clone() };
+        let since_full_run = if plan.updates_snapshot { state.changed_since_full_run(&plan.files) } else { None };
+        // The classes compiled again are measured against the same state as the changed files.
+        let class_baseline = match (&since_full_run, plan.updates_snapshot) {
+            (Some(_), _) => state.class_hashes(true),
+            (None, true) => state.class_hashes(false),
+            (None, false) => None,
+        };
+        let changed = since_full_run.or_else(|| plan.changed.clone());
         let Some(changed) = changed else {
             return Answer::failed(
                 "There is no change to check: this folder has no earlier run. Name the change with paths or --since <git ref>, or run testwise test --all first.",
             );
         };
         let previous_inline = state.inline_files();
-        let selector = Selector::new(&plan.model, &plan.index, &plan.config, &previous_inline);
+        let selector = with_recompiled(Selector::new(&plan.model, &plan.index, &plan.config, &previous_inline), &plan, class_baseline);
         let selection = selector.select(&changed);
         let picked_names: BTreeSet<String> = selection.picked.keys().cloned().collect();
         let picked: Vec<TestClass> = plan.index.tests.iter().filter(|t| picked_names.contains(&t.name)).cloned().collect();
 
         let runs = (|| -> Result<_, String> {
-            let alone = runner::run_with_retry(&plan.gradle, &plan.model, &picked)?;
-            let full = runner::run_with_retry(&plan.gradle, &plan.model, &plan.index.tests)?;
+            let alone = runner::run_with_retry(&plan.gradle, &plan.model, &picked, &plan.index.tests)?;
+            let full = runner::run_with_retry(&plan.gradle, &plan.model, &plan.index.tests, &plan.index.tests)?;
             Ok((alone, full))
         })();
         let (alone, full) = match runs {
             Ok(runs) => runs,
             Err(message) => return Answer::failed(message),
         };
-        let before: BTreeMap<String, verify::Outcome> =
-            baseline.iter().flat_map(|run| run.outcomes.iter()).map(|o| (o.result.test_class.clone(), verify::Outcome::of(&o.result))).collect();
+        let before: BTreeMap<String, crate::results::ClassResult> =
+            baseline.iter().flat_map(|run| run.outcomes.iter()).map(|o| (o.result.test_class.clone(), o.result.clone())).collect();
         let names: Vec<String> = plan.index.tests.iter().map(|t| t.name.clone()).collect();
         let suspects = verify::suspects(&names, &picked_names, &before, &full);
         let suspect_tests: Vec<TestClass> = plan.index.tests.iter().filter(|t| suspects.contains(&t.name)).cloned().collect();
-        let rerun = match runner::run(&plan.gradle, &plan.model, &suspect_tests) {
+        let rerun = match runner::run(&plan.gradle, &plan.model, &suspect_tests, &plan.index.tests) {
             Ok(rerun) => rerun,
             Err(message) => return Answer::failed(message),
         };
         let (misses, mut flaky) = verify::judge(&suspects, &before, &full, &rerun);
         flaky.extend(verify::unsteady(&picked_names, &alone, &full));
 
+        // A class that failed in the full run but passed when it ran separately (alone with the picked tests, or on the rerun)
+        // is flaky, not failed: it is kept with the separate result and its failed cases marked flaky.
+        let mut full = full;
+        let mut failed_only_in_full_run = 0;
+        for test in &plan.index.tests {
+            let separate = if picked_names.contains(&test.name) { alone.get(&test.name) } else { rerun.get(&test.name) };
+            if verify::passed_separately(&full[&test.name], separate) {
+                failed_only_in_full_run += 1;
+                let mut kept = separate.cloned().expect("passed separately");
+                kept.flaky_cases = full[&test.name].cases.iter().filter(|c| c.status == crate::results::CaseStatus::Failed).map(|c| c.name.clone()).collect();
+                if !flaky.iter().any(|u| u.test == test.name) {
+                    let cases = verify::case_changes(Some(&full[&test.name]), &kept);
+                    flaky.push(verify::Unsteady { test: test.name.clone(), note: "failed in the full run, passed when run separately".to_string(), cases });
+                }
+                full.insert(test.name.clone(), kept);
+            }
+        }
+
         // Every test ran on the current code: this is a full run, and the new baseline.
-        let fingerprinter = Fingerprinter::new(&plan.model, &plan.index, &plan.config, &request.properties).with_hash_cache(self.home.file_hashes());
+        let fingerprinter = Fingerprinter::new(&plan.model, &plan.index, &plan.config).with_hash_cache(self.home.file_hashes());
         let mut outcomes = Vec::new();
         for test in &plan.index.tests {
             let fingerprint = fingerprinter.fingerprint(test);
@@ -405,8 +433,11 @@ impl Engine {
         state.note_flaky(&flaky_cases, &run_id);
         state.save_inline_files(&plan.index.inline_files);
         if plan.updates_snapshot {
+            let hashes = plan.index.class_hashes();
             state.save_snapshot(&plan.files);
             state.save_full_snapshot(&plan.files);
+            state.save_class_hashes(false, &hashes);
+            state.save_class_hashes(true, &hashes);
         }
         let summary = verify::VerifySummary {
             run: run_id,
@@ -415,6 +446,7 @@ impl Engine {
             picked_classes: picked.len(),
             baseline: baseline.map(|run| run.id),
             failed_classes: record.outcomes.iter().filter(|o| o.result.failed()).count(),
+            failed_only_in_full_run,
             misses,
             flaky,
             duration_ms: record.duration_ms,
@@ -578,6 +610,15 @@ impl Drop for Unfinished<'_> {
         for fingerprint in self.fingerprints.drain(..) {
             self.scheduler.complete(&fingerprint, None);
         }
+    }
+}
+
+/// The selector told which classes were compiled again since `baseline` (the class hashes of the state the changed files are
+/// measured against), when there is one.
+fn with_recompiled<'a>(selector: Selector<'a>, plan: &Plan, baseline: Option<BTreeMap<String, String>>) -> Selector<'a> {
+    match baseline {
+        Some(before) => selector.with_recompiled(plan.index.changed_classes(&before)),
+        None => selector,
     }
 }
 

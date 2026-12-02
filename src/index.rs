@@ -7,7 +7,7 @@ use crate::model::ProjectModel;
 use crate::source_scan::inline_declarations;
 use crate::util::walk_all;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -38,7 +38,7 @@ pub struct TestClass {
 
 /// The version of what is read from a class file. A cached entry of another version is read again, so a class file
 /// that has not changed since an older testwise read it still gets every fact this version looks for.
-const CLASS_INFO_VERSION: u32 = 2;
+const CLASS_INFO_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct CachedClass {
@@ -55,8 +55,13 @@ pub struct DependencyIndex {
     source_to_classes: BTreeMap<String, BTreeSet<String>>,
     /// Source files that declare an `inline` function or property.
     pub inline_files: BTreeSet<String>,
-    /// For each inline function name, the classes compiled from the files that declare it.
-    inline_declarers: BTreeMap<String, BTreeSet<String>>,
+    /// The inline functions and properties each of those files declares.
+    inline_names: BTreeMap<String, BTreeSet<String>>,
+    /// The class graph by number: `names[i]` is class `i` (in name order, as in `classes`), `links[i]` the classes it reaches
+    /// in one step. Walking numbers instead of names keeps the reach of a thousand tests over many thousand classes fast.
+    names: Vec<String>,
+    ids: HashMap<String, u32>,
+    links: Vec<Vec<u32>>,
 }
 
 impl DependencyIndex {
@@ -66,26 +71,113 @@ impl DependencyIndex {
             cache_file.and_then(|file| fs::read_to_string(file).ok()).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
         let mut fresh: BTreeMap<String, CachedClass> = BTreeMap::new();
         let mut classes = BTreeMap::new();
+        let mut found: Vec<(&str, &str, String)> = Vec::new();
         for module in &model.modules {
             for set in &module.source_sets {
                 for dir in &set.classes_dirs {
-                    for file in walk_all(Path::new(dir)).into_iter().filter(|f| f.ends_with(".class")) {
-                        let Some(entry) = read_class(&file, &cache) else { continue };
-                        classes.insert(
-                            entry.info.name.clone(),
-                            IndexedClass { info: entry.info.clone(), module: module.path.clone(), source_set: set.name.clone(), class_file: file.clone() },
-                        );
-                        fresh.insert(file, entry);
-                    }
+                    found.extend(walk_all(Path::new(dir)).into_iter().filter(|f| f.ends_with(".class")).map(|file| (module.path.as_str(), set.name.as_str(), file)));
                 }
             }
+        }
+        let read = crate::util::parallel_map(&found, |(_, _, file)| read_class(file, &cache));
+        for ((module, set, file), entry) in found.into_iter().zip(read) {
+            let Some(entry) = entry else { continue };
+            classes.insert(entry.info.name.clone(), IndexedClass { info: entry.info.clone(), module: module.to_string(), source_set: set.to_string(), class_file: file.clone() });
+            fresh.insert(file, entry);
         }
         if let Some(file) = cache_file {
             let _ = crate::util::write_atomic(file, serde_json::to_string(&fresh).unwrap_or_default().as_bytes());
         }
-        let (source_to_classes, inline_files, inline_declarers) = map_sources(model, &classes);
+        let (source_to_classes, inline_names, inline_declarers) = map_sources(model, &classes);
         let tests = find_tests(model, &classes);
-        DependencyIndex { classes, tests, source_to_classes, inline_files, inline_declarers }
+        DependencyIndex::assemble(classes, tests, source_to_classes, inline_names, inline_declarers)
+    }
+
+    /// The index with its class graph numbered.
+    fn assemble(
+        classes: BTreeMap<String, IndexedClass>,
+        tests: Vec<TestClass>,
+        source_to_classes: BTreeMap<String, BTreeSet<String>>,
+        inline_names: BTreeMap<String, BTreeSet<String>>,
+        inline_declarers: BTreeMap<String, BTreeSet<String>>,
+    ) -> DependencyIndex {
+        let inline_files = inline_names.keys().cloned().collect();
+        let names: Vec<String> = classes.keys().cloned().collect();
+        let ids: HashMap<String, u32> = names.iter().enumerate().map(|(i, name)| (name.clone(), i as u32)).collect();
+        let links = names
+            .iter()
+            .map(|name| {
+                let indexed = &classes[name];
+                let mut next: BTreeSet<u32> = indexed.info.refs.iter().filter_map(|r| ids.get(r).copied()).collect();
+                for call in &indexed.info.inline_calls {
+                    for declarer in inline_declarers.get(call).into_iter().flatten().filter(|d| *d != name) {
+                        next.extend(ids.get(declarer).copied());
+                    }
+                }
+                next.into_iter().collect()
+            })
+            .collect();
+        DependencyIndex { classes, tests, source_to_classes, inline_files, inline_names, names, ids, links }
+    }
+
+    /// The number of a class in the graph.
+    pub fn id_of(&self, class: &str) -> Option<u32> {
+        self.ids.get(class).copied()
+    }
+
+    /// The internal name of class number `id`.
+    pub fn name_of(&self, id: u32) -> &str {
+        &self.names[id as usize]
+    }
+
+    /// Every project class `start` can reach, itself included, by number in ascending order (which is name order).
+    pub fn reach_ids(&self, start: &str) -> Vec<u32> {
+        let Some(first) = self.id_of(start) else { return Vec::new() };
+        let mut seen = vec![false; self.names.len()];
+        seen[first as usize] = true;
+        let mut found = vec![first];
+        let mut at = 0;
+        while at < found.len() {
+            let current = found[at];
+            at += 1;
+            for &next in &self.links[current as usize] {
+                if !seen[next as usize] {
+                    seen[next as usize] = true;
+                    found.push(next);
+                }
+            }
+        }
+        found.sort_unstable();
+        found
+    }
+
+    /// The shortest chain of classes from `start` to the first of `targets` it reaches, both ends included; empty if none.
+    pub fn chain_to(&self, start: &str, targets: &BTreeSet<u32>) -> Vec<String> {
+        let Some(first) = self.id_of(start) else { return Vec::new() };
+        let mut parent: Vec<Option<u32>> = vec![None; self.names.len()];
+        let mut seen = vec![false; self.names.len()];
+        seen[first as usize] = true;
+        let mut queue = VecDeque::from([first]);
+        while let Some(current) = queue.pop_front() {
+            if targets.contains(&current) {
+                let mut chain = vec![self.names[current as usize].clone()];
+                let mut at = current;
+                while let Some(up) = parent[at as usize] {
+                    chain.push(self.names[up as usize].clone());
+                    at = up;
+                }
+                chain.reverse();
+                return chain;
+            }
+            for &next in &self.links[current as usize] {
+                if !seen[next as usize] {
+                    seen[next as usize] = true;
+                    parent[next as usize] = Some(current);
+                    queue.push_back(next);
+                }
+            }
+        }
+        Vec::new()
     }
 
     /// The classes compiled from `source_file` (an absolute path). Empty when none is known.
@@ -103,26 +195,66 @@ impl DependencyIndex {
         self.source_to_classes.iter().find(|(_, names)| names.contains(class)).map(|(source, _)| source.clone())
     }
 
-    /// Every project class `start` can reach, with the class it was reached from (`None` for `start` itself).
-    pub fn reach(&self, start: &str) -> BTreeMap<String, Option<String>> {
-        let mut parent: BTreeMap<String, Option<String>> = BTreeMap::new();
-        parent.insert(start.to_string(), None);
-        let mut queue = VecDeque::from([start.to_string()]);
-        while let Some(current) = queue.pop_front() {
-            for next in self.links_of(&current) {
-                if !parent.contains_key(&next) {
-                    parent.insert(next.clone(), Some(current.clone()));
-                    queue.push_back(next);
-                }
-            }
-        }
-        parent
+    /// What `source_file` (compiled to `classes`) declares that other classes copy: its constants, as `Class.NAME`, and its
+    /// inline functions and properties, as `name()`. For the reason given when that copying decides the pick.
+    pub fn copied_from(&self, source_file: &str, classes: &BTreeSet<String>) -> Vec<String> {
+        let mut found: Vec<String> = classes
+            .iter()
+            .filter_map(|class| self.classes.get(class))
+            .flat_map(|class| {
+                let simple = class.info.name.rsplit('/').next().unwrap_or("").to_string();
+                class.info.constants.iter().map(move |constant| format!("{simple}.{constant}"))
+            })
+            .collect();
+        found.extend(self.inline_names.get(source_file).into_iter().flatten().map(|name| format!("{name}()")));
+        found
     }
 
-    /// How far a test can reach through reflection or dynamic loading, if any class it reaches loads classes that way.
-    /// Such a test may use any class of its own module and any main class of the modules it depends on.
-    pub fn dynamic_scope(&self, model: &ProjectModel, test: &TestClass, reach: &BTreeMap<String, Option<String>>) -> Option<DynamicScope> {
-        let (class, indexed) = reach.keys().filter_map(|name| self.classes.get(name).map(|c| (name, c))).find(|(_, c)| !c.info.dynamic_loading.is_empty())?;
+    /// The JUnit tags a test class runs with: those on it and its methods, its superclasses, its interfaces, its nested
+    /// classes (they run with it), and those an annotation of the project carries (`@Slow` marked `@Tag("slow")`). None when
+    /// that cannot be told: the class has an annotation, a superclass or an interface from a library outside the packages of
+    /// Java, Kotlin and JUnit, which could carry a tag testwise cannot see.
+    pub fn tags_of(&self, test_class: &str) -> Option<BTreeSet<String>> {
+        const KNOWN: [&str; 7] = ["java/", "javax/", "jdk/", "sun/", "kotlin/", "org/junit/", "org/jetbrains/annotations/"];
+        let start = test_class.replace('.', "/");
+        let nested = format!("{start}$");
+        let mut stack: Vec<String> = vec![start.clone()];
+        stack.extend(self.classes.range(nested.clone()..).take_while(|(name, _)| name.starts_with(&nested)).map(|(name, _)| name.clone()));
+        let mut seen = BTreeSet::new();
+        let mut tags = BTreeSet::new();
+        while let Some(name) = stack.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            match self.classes.get(&name) {
+                Some(class) => {
+                    tags.extend(class.info.tags.iter().cloned());
+                    stack.extend(class.info.annotations.iter().cloned());
+                    stack.extend(class.info.interfaces.iter().cloned());
+                    stack.extend(class.info.super_name.iter().cloned());
+                }
+                None if KNOWN.iter().any(|package| name.starts_with(package)) => {}
+                None => return None,
+            }
+        }
+        Some(tags)
+    }
+
+    /// Every class by name with the hash of its bytecode, to compare a later build with.
+    pub fn class_hashes(&self) -> BTreeMap<String, String> {
+        self.classes.iter().map(|(name, class)| (name.clone(), class.info.hash.clone())).collect()
+    }
+
+    /// The classes, by number, whose bytecode is not what it was in `before`, or that are new. A class that copied a constant
+    /// or an inline function whose value changed is compiled again with the new value, so it is among them.
+    pub fn changed_classes(&self, before: &BTreeMap<String, String>) -> BTreeSet<u32> {
+        self.classes.values().enumerate().filter(|(_, class)| before.get(&class.info.name) != Some(&class.info.hash)).map(|(id, _)| id as u32).collect()
+    }
+
+    /// How far a test can reach through reflection or dynamic loading, if any class it reaches (`reach`, by number) loads
+    /// classes that way. Such a test may use any class of its own module and any main class of the modules it depends on.
+    pub fn dynamic_scope(&self, model: &ProjectModel, test: &TestClass, reach: &[u32]) -> Option<DynamicScope> {
+        let (class, indexed) = reach.iter().map(|id| (self.name_of(*id), &self.classes[self.name_of(*id)])).find(|(_, c)| !c.info.dynamic_loading.is_empty())?;
         let modules = model.dependencies_of(&test.module);
         let test_sets: BTreeSet<(String, String)> = model
             .modules
@@ -132,28 +264,6 @@ impl DependencyIndex {
         Some(DynamicScope { user: class.replace('/', "."), calls: indexed.info.dynamic_loading.clone(), own_module: test.module.clone(), modules, test_sets })
     }
 
-    /// The chain from the start of `reach` to `target`, both included, or empty if `target` was not reached.
-    pub fn chain(reach: &BTreeMap<String, Option<String>>, target: &str) -> Vec<String> {
-        let mut chain = Vec::new();
-        let mut current = Some(target.to_string()).filter(|name| reach.contains_key(name));
-        while let Some(name) = current {
-            current = reach.get(&name).cloned().flatten();
-            chain.push(name);
-        }
-        chain.reverse();
-        chain
-    }
-
-    fn links_of(&self, name: &str) -> Vec<String> {
-        let Some(indexed) = self.classes.get(name) else { return Vec::new() };
-        let mut links: BTreeSet<String> = indexed.info.refs.iter().filter(|r| self.classes.contains_key(*r)).cloned().collect();
-        for call in &indexed.info.inline_calls {
-            if let Some(declarers) = self.inline_declarers.get(call) {
-                links.extend(declarers.iter().filter(|d| d.as_str() != name).cloned());
-            }
-        }
-        links.into_iter().collect()
-    }
 }
 
 /// What a test that uses reflection or dynamic loading may reach: every class of its own module, and every main class of
@@ -192,13 +302,13 @@ fn read_class(file: &str, cache: &BTreeMap<String, CachedClass>) -> Option<Cache
     Some(CachedClass { version: CLASS_INFO_VERSION, size: metadata.len(), modified: stamp, info })
 }
 
-type SourceMaps = (BTreeMap<String, BTreeSet<String>>, BTreeSet<String>, BTreeMap<String, BTreeSet<String>>);
+type SourceMaps = (BTreeMap<String, BTreeSet<String>>, BTreeMap<String, BTreeSet<String>>, BTreeMap<String, BTreeSet<String>>);
 
 /// Matches each class with the source file it came from: the `SourceFile` name inside the package folders if that file
 /// exists, otherwise any file of the same source set with that name. Also finds the files that declare inline functions.
 fn map_sources(model: &ProjectModel, classes: &BTreeMap<String, IndexedClass>) -> SourceMaps {
     let mut by_set: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    let mut inline_files = BTreeSet::new();
+    let mut inline_files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut inline_names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for module in &model.modules {
         for set in &module.source_sets {
@@ -209,7 +319,7 @@ fn map_sources(model: &ProjectModel, classes: &BTreeMap<String, IndexedClass>) -
             for file in files.iter().filter(|f| f.ends_with(".kt")) {
                 let names = inline_declarations(&fs::read_to_string(file).unwrap_or_default());
                 if !names.is_empty() {
-                    inline_files.insert(file.clone());
+                    inline_files.insert(file.clone(), names.iter().cloned().collect());
                     for name in names {
                         inline_names.entry(name).or_default().insert(file.clone());
                     }
@@ -297,6 +407,10 @@ mod tests {
             refs: Vec::new(),
             has_test_methods,
             declares_constant: false,
+            constants: Vec::new(),
+            tags: Vec::new(),
+            annotations: Vec::new(),
+            interfaces: Vec::new(),
             inline_calls: Vec::new(),
             dynamic_loading: Vec::new(),
         };

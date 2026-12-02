@@ -30,6 +30,9 @@ struct CachedModel {
     model: ProjectModel,
 }
 
+/// How many models, for different build files or properties, are kept.
+const MODELS_KEPT: usize = 6;
+
 #[derive(Default, Serialize, Deserialize)]
 struct Counters {
     runs: u32,
@@ -66,13 +69,24 @@ impl ProjectState {
         sha256_hex(parts.join("\n").as_bytes())
     }
 
+    /// The model read for these build files and properties, if one was. A few are kept, so a run with `-Pheavy` and one
+    /// without do not read the build again each time they take turns.
     pub fn cached_model(&self, build_files_hash: &str) -> Option<ProjectModel> {
-        let cached: CachedModel = self.read("model.json")?;
+        let cached: CachedModel = self.read(&format!("models/{}.json", &build_files_hash[..build_files_hash.len().min(32)]))?;
         (cached.build_files_hash == build_files_hash).then_some(cached.model)
     }
 
     pub fn save_model(&self, build_files_hash: &str, model: &ProjectModel) {
-        self.write("model.json", &CachedModel { build_files_hash: build_files_hash.to_string(), model: model.clone() });
+        self.write(&format!("models/{}.json", &build_files_hash[..build_files_hash.len().min(32)]), &CachedModel { build_files_hash: build_files_hash.to_string(), model: model.clone() });
+        // The newest few stay; the others are for build files as they no longer are.
+        let Ok(entries) = fs::read_dir(self.dir.join("models")) else { return };
+        let mut models: Vec<(std::time::SystemTime, PathBuf)> =
+            entries.flatten().filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path()))).filter(|(_, path)| path.extension().is_some_and(|e| e == "json")).collect();
+        models.sort();
+        let excess = models.len().saturating_sub(MODELS_KEPT);
+        for (_, path) in models.into_iter().take(excess) {
+            let _ = fs::remove_file(path);
+        }
     }
 
     // The files as of the last finished run.
@@ -80,19 +94,16 @@ impl ProjectState {
     /// The state of every file now, reusing a stored hash where size and time are unchanged.
     pub fn current_files(&self, files: &[String]) -> BTreeMap<String, FileState> {
         let before = self.snapshot().unwrap_or_default();
-        files
-            .iter()
-            .map(|path| {
+        let states = crate::util::parallel_map(files, |path| {
                 let metadata = fs::metadata(path).ok();
                 let size = metadata.as_ref().map(|m| m.len()).unwrap_or(0);
                 let modified = metadata.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| (d.as_secs(), d.subsec_nanos())).unwrap_or((0, 0));
-                let state = match before.get(path) {
+                match before.get(path) {
                     Some(old) if old.size == size && old.modified == modified => old.clone(),
                     _ => FileState { size, modified, hash: sha256_file(Path::new(path)) },
-                };
-                (path.clone(), state)
-            })
-            .collect()
+                }
+        });
+        files.iter().cloned().zip(states).collect()
     }
 
     pub fn snapshot(&self) -> Option<BTreeMap<String, FileState>> {
@@ -118,6 +129,17 @@ impl ProjectState {
     pub fn changed_since(&self, current: &BTreeMap<String, FileState>) -> Option<Vec<String>> {
         let before = self.snapshot()?;
         Some(differences(&before, current))
+    }
+
+    // The bytecode of every class at the last run, and at the last full run: with it a change can tell which classes were
+    // compiled again (the ones that copied a constant or an inline function that changed).
+
+    pub fn save_class_hashes(&self, full_run: bool, hashes: &BTreeMap<String, String>) {
+        self.write(if full_run { "full-class-hashes.json" } else { "class-hashes.json" }, hashes);
+    }
+
+    pub fn class_hashes(&self, full_run: bool) -> Option<BTreeMap<String, String>> {
+        self.read(if full_run { "full-class-hashes.json" } else { "class-hashes.json" })
     }
 
     // The source files that declared an inline function at the last run.
@@ -241,6 +263,12 @@ mod tests {
         state.save_model(&old_script, &ProjectModel::default());
         assert!(state.cached_model(&old_script).is_some());
         assert!(state.cached_model(&new_script).is_none(), "a model written by another script may lack what this one needs");
+        state.save_model(&with_property, &ProjectModel::default());
+        assert!(state.cached_model(&old_script).is_some() && state.cached_model(&with_property).is_some(), "a model for each set of properties is kept");
+        for i in 0..10 {
+            state.save_model(&format!("{i}{}", "0".repeat(63)), &ProjectModel::default());
+        }
+        assert_eq!(fs::read_dir(dir.join("models")).unwrap().count(), MODELS_KEPT, "only the newest few stay");
         let _ = fs::remove_dir_all(dir);
     }
 }

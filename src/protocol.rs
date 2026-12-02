@@ -17,7 +17,7 @@ pub struct Request {
     pub lines: Option<String>,
     #[serde(default)]
     pub grep: Option<String>,
-    /// Gradle project properties (`heavy` or `heavy=true`, as after `-P`), given to every Gradle run and part of every fingerprint.
+    /// Gradle project properties (`heavy` or `heavy=true`, as after `-P`), given to every Gradle run. They reach the fingerprints through the model read with them.
     #[serde(default)]
     pub properties: Vec<String>,
 }

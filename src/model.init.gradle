@@ -96,6 +96,34 @@ void writeModel(g) {
                 launcherJdk = t.javaLauncher.get().metadata.jvmVersion
             } catch (Throwable ignored) {
             }
+            // What a -P property can change for the tests, besides the classes, resources and classpath: the arguments of the
+            // test JVM, its environment, its folder and the filters. With these in the model, the property itself need not be
+            // part of every fingerprint.
+            def allJvmArgs = null
+            try {
+                allJvmArgs = t.allJvmArgs.collect { it.toString() }
+            } catch (Throwable ignored) {
+            }
+            def environment = [:]
+            try {
+                t.environment.each { k, v ->
+                    if (System.getenv(k.toString()) != String.valueOf(v)) {
+                        environment[k.toString()] = String.valueOf(v)
+                    }
+                }
+            } catch (Throwable ignored) {
+                environment = ['<unknown>': 'could not be read']
+            }
+            def frameworkFilters = [:]
+            ['includeTags', 'excludeTags', 'includeEngines', 'excludeEngines', 'includeCategories', 'excludeCategories', 'includeGroups', 'excludeGroups'].each { name ->
+                try {
+                    def value = t.options."$name"
+                    if (value != null) {
+                        frameworkFilters[name] = value.collect { it.toString() }.sort()
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
             testTasks << [
                 name           : t.name,
                 path           : t.path,
@@ -108,7 +136,13 @@ void writeModel(g) {
                 jvmArgs        : (t.jvmArgs ?: []).collect { it.toString() },
                 systemProperties: t.systemProperties.collectEntries { k, v -> [(k.toString()): String.valueOf(v)] },
                 jdk            : launcherJdk,
-                resultsDir     : n(t.reports.junitXml.outputLocation.get().asFile)
+                resultsDir     : n(t.reports.junitXml.outputLocation.get().asFile),
+                allJvmArgs     : allJvmArgs,
+                environment    : environment,
+                workingDir     : n(t.workingDir),
+                includePatterns: (t.filter.includePatterns as List).collect { it.toString() }.sort(),
+                excludePatterns: (t.filter.excludePatterns as List).collect { it.toString() }.sort(),
+                frameworkFilters: frameworkFilters
             ]
         }
         [

@@ -147,6 +147,20 @@ fn walk(dir: &Path, found: &mut Vec<String>, skip_ignored: bool) {
     }
 }
 
+/// `f` of every item, in order, on up to eight threads. For work that reads many files: on Windows the first read of a file
+/// written moments ago waits for the virus scanner, and one file after another a few thousand of them took over a minute.
+pub fn parallel_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8).min(items.len());
+    if threads <= 1 {
+        return items.iter().map(&f).collect();
+    }
+    let f = &f;
+    std::thread::scope(|scope| {
+        let parts: Vec<_> = items.chunks(items.len().div_ceil(threads)).map(|part| scope.spawn(move || part.iter().map(f).collect::<Vec<R>>())).collect();
+        parts.into_iter().flat_map(|handle| handle.join().expect("a worker thread failed")).collect()
+    })
+}
+
 /// True for the files that decide how a Gradle build is put together. `relative` is relative to the project root.
 pub fn is_build_file(relative: &str) -> bool {
     let name = relative.rsplit('/').next().unwrap_or(relative);
@@ -247,6 +261,14 @@ pub fn stop_leaking_standard_handles() {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_map_keeps_the_order_whatever_the_number_of_items() {
+        for count in [0usize, 1, 2, 7, 8, 9, 1000] {
+            let items: Vec<usize> = (0..count).collect();
+            assert_eq!(parallel_map(&items, |n| n * 2), items.iter().map(|n| n * 2).collect::<Vec<_>>());
+        }
+    }
 
     #[test]
     fn normalizes_windows_paths() {

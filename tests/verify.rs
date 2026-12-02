@@ -63,3 +63,24 @@ fn a_skipped_test_that_flips_on_its_own_is_flaky_not_a_miss() {
     assert!(text.contains("no misses: every test whose result changed was picked"), "{text}");
     assert!(!text.contains("MISS "), "{text}");
 }
+
+#[test]
+fn a_skipped_class_that_fails_before_and_after_in_another_case_is_a_miss_shown_case_by_case() {
+    let fixture = Fixture::new();
+    // One case wants the hidden file to say "standard", the other "custom": the class fails before the change and after it,
+    // but in another case. Compared by class, nothing changed.
+    fixture.write("core/hidden.txt", "standard\n");
+    fixture.write(
+        "base/src/test/java/sample/base/HiddenFileTest.java",
+        "package sample.base;\n\nimport static org.junit.Assert.assertEquals;\n\nimport java.nio.file.Files;\nimport java.nio.file.Path;\nimport org.junit.Test;\n\npublic class HiddenFileTest {\n    static String hidden() throws Exception {\n        return Files.readString(Path.of(String.join(\"/\", \"..\", \"core\", \"hidden.txt\"))).trim();\n    }\n\n    @Test\n    public void wantsStandard() throws Exception {\n        assertEquals(\"standard\", hidden());\n    }\n\n    @Test\n    public void wantsCustom() throws Exception {\n        assertEquals(\"custom\", hidden());\n    }\n}\n",
+    );
+    let (text, code) = fixture.testwise(&["test", "--all", "--no-daemon"]);
+    assert_eq!(code, 1, "one case fails: {text}");
+
+    fixture.write("core/hidden.txt", "custom\n");
+    let (text, code) = fixture.testwise(&["verify", "--no-daemon"]);
+    assert_eq!(code, 1, "the change of cases is a miss:\n{text}");
+    assert!(text.contains("MISS    sample.base.HiddenFileTest   failed in r1, failed now and again on a rerun"), "{text}");
+    assert!(text.contains("          wantsCustom: failed -> passed\n          wantsStandard: passed -> failed\n"), "{text}");
+    assert!(text.contains("full run: 1 of 8 test classes failed\n"), "{text}");
+}

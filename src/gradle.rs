@@ -4,7 +4,7 @@
 use crate::home::Home;
 use crate::model::ProjectModel;
 use crate::util::{no_window, slashed, write_atomic};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -67,11 +67,16 @@ impl Gradle {
 
     /// Runs the given test classes, each task forced to run again. A failing test is not an error here;
     /// the caller reads the result files. The classes go to Gradle in a file read by the init script, because a build with
-    /// hundreds of tests would not fit on a command line (Windows allows about 8,000 characters for a batch file).
-    pub fn run_tests(&self, classes_by_task: &BTreeMap<String, Vec<String>>) -> Result<Outcome, String> {
+    /// hundreds of tests would not fit on a command line (Windows allows about 8,000 characters for a batch file). A task in
+    /// `whole` runs every test it has, with no filter.
+    pub fn run_tests(&self, classes_by_task: &BTreeMap<String, Vec<String>>, whole: &BTreeSet<String>) -> Result<Outcome, String> {
         self.write_init_script()?;
-        let listing: String = classes_by_task.iter().flat_map(|(task, classes)| classes.iter().map(move |class| format!("{task}	{class}
-"))).collect();
+        let listing: String = classes_by_task
+            .iter()
+            .filter(|(task, _)| !whole.contains(*task))
+            .flat_map(|(task, classes)| classes.iter().map(move |class| format!("{task}	{class}
+")))
+            .collect();
         write_atomic(&self.selection_file, listing.as_bytes()).map_err(|e| format!("Cannot write {}: {e}", self.selection_file.display()))?;
         let mut args = vec!["-I".to_string(), slashed(&self.init_script), format!("-Ptestwise.selection={}", slashed(&self.selection_file))];
         for task in classes_by_task.keys() {
