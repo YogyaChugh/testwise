@@ -29,7 +29,7 @@ The first run in a fresh folder runs every test, since there is nothing to compa
 
 testwise's own work, apart from Gradle, takes a few seconds a call. On a generated build of 15 tightly connected Java modules with 4,500 classes, 900 test classes and about 11,000 files (Windows), one call took:
 
-| | testwise 0.1.3 | now |
+| | testwise 0.1.3 | testwise 0.1.4 |
 |---|---|---|
 | a call with nothing changed | 236 s | 8 s, 3 s of it Gradle's compile check |
 | a change that picks 659 of the 900 test classes | 172 s | 54 s, against 36 to 55 s for plain `gradle test --rerun` |
@@ -219,8 +219,8 @@ jobs:
           java-version: 21
       - name: Install testwise
         run: |
-          curl -fsSL https://github.com/YogyaChugh/testwise/releases/download/v0.1.3/testwise-v0.1.3-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/testwise-v0.1.3-x86_64-unknown-linux-gnu" >> "$GITHUB_PATH"
+          curl -fsSL https://github.com/YogyaChugh/testwise/releases/download/v0.1.4/testwise-v0.1.4-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/testwise-v0.1.4-x86_64-unknown-linux-gnu" >> "$GITHUB_PATH"
       - uses: actions/cache@v4
         with:
           path: ~/.testwise

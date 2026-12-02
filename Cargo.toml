@@ -1,6 +1,6 @@
 [package]
 name = "testwise"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 license = "Apache-2.0"
 description = "Runs only the tests your changes can affect, and tells you the result in a few lines."
